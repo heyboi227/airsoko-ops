@@ -533,6 +533,19 @@ test.describe("Scenario A: aircraft reassignment", () => {
     const original = target.aircraft;
     if (!original) throw new Error("unreachable");
 
+    // Releasing takes the return leg off too when this airframe flies both
+    // halves of the turn, and leaves it alone when another tail brings the
+    // service home. The restore has to put back exactly what came off:
+    // carrying the airframe onto a return leg it never flew would take that
+    // sector from its own tail, and the rules refuse it outright when the
+    // airframe is due somewhere else by then.
+    const candidates = await request.get(`/api/flights/${target.id}/aircraft/candidates`, {
+      headers: auth(token),
+    });
+    expect(candidates.status()).toBe(200);
+    const { returnLeg } = (await candidates.json()) as CandidatesBody;
+    const wholeTurn = returnLeg?.aircraft?.id === original.id;
+
     // Release, then put the same airframe back. Releasing is the mirror rule
     // and has to warn; putting the aircraft back on the rotation it already
     // flies must be accepted, though not necessarily in silence -- rules
@@ -598,7 +611,7 @@ test.describe("Scenario A: aircraft reassignment", () => {
         "POST",
         `/api/flights/${target.id}/aircraft`,
         token,
-        { aircraftId: original.id },
+        { aircraftId: original.id, includeReturnLeg: wholeTurn },
         "Scenario A restore",
       );
       expect(restored.status(), await restored.text()).toBe(200);
@@ -609,6 +622,15 @@ test.describe("Scenario A: aircraft reassignment", () => {
     expect(flight.aircraft?.id).toBe(original.id);
     // Capacity follows the airframe, summed from its cabins.
     expect(flight.aircraft?.seatCapacity).toBe(original.seatCapacity);
+
+    // The other half of the turn is as it was, whichever tail flies it.
+    if (returnLeg) {
+      const leg = await request.get(`/api/flights/${returnLeg.id}`, { headers: auth(token) });
+      const { flight: home } = (await leg.json()) as { flight: FlightRow };
+      expect(home.aircraft?.id ?? null, returnLeg.flightNumber).toBe(
+        returnLeg.aircraft?.id ?? null,
+      );
+    }
   });
 
   test("an accepted change reaches the live map", async ({ request }) => {
