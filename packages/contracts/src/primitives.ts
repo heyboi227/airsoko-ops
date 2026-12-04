@@ -36,7 +36,7 @@ export const icaoAirportCodeSchema = z
   .string()
   .regex(/^[A-Z]{4}$/, { message: "ICAO airport codes are four uppercase letters" });
 
-/** Two-letter IATA airline designator, e.g. "SK". */
+/** Two-character IATA airline designator, e.g. "SO". */
 export const airlineCodeSchema = z
   .string()
   .regex(/^[A-Z0-9]{2}$/, { message: "Airline designators are two characters" });
