@@ -152,6 +152,19 @@ Implementation details and the polling decision are recorded in decision 35.
   lets it, for its own reason. A test holds every expected sector to landing no further
   behind than it left. Rotation-attributed delays fell from 1,035 to 1,002 over 20 to
   29 October.
+- **Putting an airframe back could take a return leg it never flew.** The Scenario A
+  test that releases a flight's aircraft and puts it back restored with the return leg
+  included, which the API assumes unless told otherwise. A release takes the return leg
+  off only when one airframe flies both halves of the turn, so wherever another tail
+  brought the service home, the restore also tried to take that leg from its own tail.
+  On 2026-12-02 the seed handed the test SO310 BEG-MXP on YU-APB, whose return leg
+  YU-ANA flies while YU-APB goes on to SO331 from MXP. The rules refused the move as
+  an impossible repositioning, the flight stayed without an aircraft, and the retry
+  failed the same way on the data the first attempt had left behind. Where the rules
+  let such a move through, the test would have passed and left the return leg on the
+  wrong tail for every test after it. The test now reads the return leg before the
+  release, includes it in the restore only when the same airframe flew it, and checks
+  that the leg ends on the tail it started with.
 
 ---
 
