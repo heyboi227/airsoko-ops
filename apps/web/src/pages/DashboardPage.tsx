@@ -21,8 +21,9 @@ import {
 } from "@mui/material";
 import { Link as RouterLink } from "react-router-dom";
 import { BarChart } from "@mui/x-charts/BarChart";
-import type { Dashboard } from "@airsoko/contracts";
+import type { CrewSummary, Dashboard } from "@airsoko/contracts";
 import { ApiRequestError, apiRequest } from "../api/client.ts";
+import { useAuth } from "../auth/AuthContext.tsx";
 import { grouped } from "../format.ts";
 
 /**
@@ -142,6 +143,107 @@ function PendingPanel({
   );
 }
 
+/**
+ * The day's crew, as a scheduler reads it at a glance: who is flying, who is
+ * away, and what is still open. "Short" counts only flights with an airframe
+ * -- a flight without one has no complement yet, which is a different problem
+ * with a different owner, and is counted on its own.
+ */
+function CrewPanel({
+  crew,
+  date,
+  canOpen,
+}: {
+  crew: CrewSummary;
+  date: string;
+  canOpen: boolean;
+}) {
+  const figures: [string, number, string][] = [
+    ["Rostered today", crew.rostered, `of ${crew.total} on the books`],
+    ["On duty now", crew.onDuty, "between report and release"],
+    ["Away now", crew.unavailable, "leave, sickness, training"],
+  ];
+  return (
+    <Paper variant="outlined" sx={{ p: 2.5, height: "100%" }} data-testid="dashboard-crew">
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{ alignItems: "center", justifyContent: "space-between", mb: 1.5 }}
+      >
+        <Typography variant="subtitle2">Crew</Typography>
+        {canOpen ? (
+          <Button size="small" component={RouterLink} to={`/crew?view=board&date=${date}`}>
+            Assignment board
+          </Button>
+        ) : null}
+      </Stack>
+      <Stack direction="row" spacing={2.5} useFlexGap sx={{ flexWrap: "wrap" }}>
+        {figures.map(([label, value, detail]) => (
+          <Box key={label} sx={{ minWidth: 90 }}>
+            <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+              {label}
+            </Typography>
+            <Typography sx={{ fontSize: "1.4rem", fontWeight: 650, lineHeight: 1.2 }}>
+              {value}
+            </Typography>
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+              {detail}
+            </Typography>
+          </Box>
+        ))}
+      </Stack>
+      <Divider sx={{ my: 1.5 }} />
+      <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap" }}>
+        {crew.flightsShortOfCrew > 0 ? (
+          <Chip
+            size="small"
+            color="error"
+            label={`${crew.flightsShortOfCrew} short · ${crew.openPositions} ${crew.openPositions === 1 ? "position" : "positions"} open`}
+            {...(canOpen
+              ? {
+                  component: RouterLink,
+                  to: `/crew?view=board&date=${date}&shortOnly=1`,
+                  clickable: true,
+                }
+              : {})}
+          />
+        ) : (
+          <Chip
+            size="small"
+            color="success"
+            variant="outlined"
+            label="Every complement filled"
+          />
+        )}
+        {crew.overDutyLimit > 0 ? (
+          <Chip
+            size="small"
+            color="error"
+            label={`${crew.overDutyLimit} over the duty limit`}
+          />
+        ) : null}
+        {crew.approachingDutyLimit > 0 ? (
+          <Chip
+            size="small"
+            color="warning"
+            variant="outlined"
+            label={`${crew.approachingDutyLimit} near the duty limit`}
+          />
+        ) : null}
+        {crew.flightsWithoutComplement > 0 ? (
+          <Tooltip title="How many crew a flight needs follows the aircraft flying it, so these have nothing to fill until one is assigned.">
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`${crew.flightsWithoutComplement} awaiting an aircraft`}
+            />
+          </Tooltip>
+        ) : null}
+      </Stack>
+    </Paper>
+  );
+}
+
 const STATUS_LABELS: readonly (readonly [keyof Dashboard["flights"], string])[] = [
   ["scheduled", "Scheduled"],
   ["checkInOpen", "Check-in open"],
@@ -157,6 +259,7 @@ const STATUS_LABELS: readonly (readonly [keyof Dashboard["flights"], string])[] 
 
 export function DashboardPage() {
   const theme = useTheme();
+  const { can } = useAuth();
   const palette = theme.palette.mode === "dark" ? SERIES.dark : SERIES.light;
 
   const dashboard = useQuery({
@@ -482,11 +585,7 @@ export function DashboardPage() {
                 phase={data.passengers.arrivesInPhase}
                 summary={data.passengers.summary}
               />
-              <PendingPanel
-                title="Crew"
-                phase={data.crew.arrivesInPhase}
-                summary={data.crew.summary}
-              />
+              <CrewPanel crew={data.crew} date={data.date} canOpen={can("crew:read")} />
             </Stack>
           </Box>
         </Stack>

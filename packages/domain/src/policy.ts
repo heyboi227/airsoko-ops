@@ -1,4 +1,4 @@
-import type { AircraftBodyType, CabinClass, CrewRank } from "@airsoko/contracts";
+import type { AircraftBodyType, CabinClass, CrewRank, CrewSection } from "@airsoko/contracts";
 
 /**
  * Operational thresholds.
@@ -24,12 +24,34 @@ export interface TurnaroundPolicy {
 export interface DutyPolicy {
   /** Longest duty period before the rule warns. */
   maxDutyMinutes: number;
+  /**
+   * Longest duty period when a sector in it is flown by an augmented crew --
+   * one carrying a relief pilot, so the flight deck can take rest in turn.
+   * How a twelve-hour sector to South America is flown legally at all.
+   */
+  augmentedMaxDutyMinutes: number;
   /** Report time before scheduled departure, counted into duty. */
   reportBeforeDepartureMinutes: number;
   /** Time after on-blocks still counted as duty. */
   releaseAfterArrivalMinutes: number;
-  /** Minimum rest between two duty periods. */
+  /**
+   * Minimum rest between two duty periods. A shorter break does not end the
+   * duty: the sectors either side of it are one duty period, and are measured
+   * against `maxDutyMinutes` as one.
+   */
   minimumRestMinutes: number;
+  /** Within this margin of the limit, a duty is reported as approaching it. */
+  approachingWithinMinutes: number;
+}
+
+/**
+ * The recurrent checks a crew member must hold, current on the day, to be
+ * rostered in a section. Codes match `crew_qualifications.code`.
+ */
+export interface QualificationPolicy {
+  required: Readonly<Record<CrewSection, readonly string[]>>;
+  /** Within this many days of lapsing, a qualification is shown as expiring. */
+  expiringWithinDays: number;
 }
 
 export interface ComplementPolicy {
@@ -111,6 +133,7 @@ export interface OperationalPolicy {
   turnaround: TurnaroundPolicy;
   duty: DutyPolicy;
   complement: ComplementPolicy;
+  qualifications: QualificationPolicy;
   maintenance: MaintenancePolicy;
   range: RangePolicy;
   rotation: RotationPolicy;
@@ -128,9 +151,11 @@ export const DEFAULT_POLICY: OperationalPolicy = {
   },
   duty: {
     maxDutyMinutes: 13 * 60,
+    augmentedMaxDutyMinutes: 16 * 60,
     reportBeforeDepartureMinutes: 60,
     releaseAfterArrivalMinutes: 30,
     minimumRestMinutes: 11 * 60,
+    approachingWithinMinutes: 60,
   },
   complement: {
     cockpit: {
@@ -141,6 +166,16 @@ export const DEFAULT_POLICY: OperationalPolicy = {
     cabinCrewPerSeats: 50,
     minimumCabinCrew: 2,
     purserRequiredFrom: 3,
+  },
+  qualifications: {
+    // Medical, proficiency check, safety and emergency procedures; first aid
+    // for the cabin. Crew resource management and dangerous goods are held
+    // and shown, but do not on their own keep anyone off a flight here.
+    required: {
+      cockpit: ["MED", "LPC", "SEP"],
+      cabin: ["MED", "SEP", "FA"],
+    },
+    expiringWithinDays: 30,
   },
   maintenance: {
     warnWithinHours: 75,
@@ -181,6 +216,7 @@ export function withPolicyOverrides(
     turnaround: { ...DEFAULT_POLICY.turnaround, ...overrides.turnaround },
     duty: { ...DEFAULT_POLICY.duty, ...overrides.duty },
     complement: { ...DEFAULT_POLICY.complement, ...overrides.complement },
+    qualifications: { ...DEFAULT_POLICY.qualifications, ...overrides.qualifications },
     maintenance: { ...DEFAULT_POLICY.maintenance, ...overrides.maintenance },
     range: { ...DEFAULT_POLICY.range, ...overrides.range },
     rotation: { ...DEFAULT_POLICY.rotation, ...overrides.rotation },

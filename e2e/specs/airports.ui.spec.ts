@@ -85,8 +85,8 @@ test.describe("Airports", () => {
 
   test("unbuilt sections say so rather than showing an empty page", async ({ page }) => {
     await signInAs(page, ACCOUNTS.opsController);
-    await page.getByRole("link", { name: "Crew P5" }).click();
+    await page.getByRole("link", { name: "Bookings P6" }).click();
     await expect(page.getByText("Not built yet")).toBeVisible();
-    await expect(page.getByText(/type ratings and availability/i)).toBeVisible();
+    await expect(page.getByText(/seat inventory and the seat map/i)).toBeVisible();
   });
 });

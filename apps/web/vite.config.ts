@@ -116,6 +116,15 @@ export default defineConfig(({ mode }) => {
                 test: /[\\/]node_modules[\\/]@mui[\\/]material[\\/]/,
                 priority: 20,
               },
+              {
+                // The data layer every page reads through: the contracts' schema
+                // library, the query cache and the router. It changes far less
+                // often than the pages do, and left in `index` it was what pushed
+                // that chunk past the budget when Phase 5 added the crew screens.
+                name: "data",
+                test: /[\\/]node_modules[\\/](zod|@tanstack|react-router|react-router-dom)[\\/]/,
+                priority: 15,
+              },
             ],
           },
         },

@@ -1,4 +1,4 @@
-import type { AircraftServiceability, Id, Instant } from "@airsoko/contracts";
+import type { AircraftBodyType, AircraftServiceability, Id, Instant } from "@airsoko/contracts";
 import { SERVICEABILITY_LABELS, UNSERVICEABLE } from "@airsoko/contracts";
 import { EvaluationBuilder, blocking, consequence, resourceRef, warning } from "../intent.ts";
 import type { Evaluation } from "../intent.ts";
@@ -7,6 +7,7 @@ import { grouped } from "../format.ts";
 import { epochMs, gapMinutes, intervalsOverlap, minutesBetween } from "../time.ts";
 import { maintenanceStanding, type MaintenanceLimits } from "../fleet.ts";
 import type { OperationalPolicy } from "../policy.ts";
+import { evaluateCrewFit, type CrewFitContext } from "./crew.ts";
 
 /**
  * Whether a given airframe may fly a given sector.
@@ -26,6 +27,9 @@ export interface CandidateAircraft {
   registration: string;
   serviceability: AircraftServiceability;
   typeCode: string;
+  /** The licence endorsement the type is flown on: "A320" for an A319. */
+  typeRating: string;
+  bodyType: AircraftBodyType;
   rangeNm: number;
   minimumTurnaroundMinutes: number;
   /** Total installed seats, summed from the cabins. Never a stored figure. */
@@ -78,6 +82,12 @@ export interface AssignAircraftContext {
   commitments: readonly ExistingCommitment[];
   /** Planned hangar time for this airframe. */
   maintenanceWindows: readonly MaintenanceWindow[];
+  /**
+   * The crew already rostered on the sector. When given, the swap is judged
+   * against them too: a new airframe must be one the flight deck is rated on,
+   * and its complement may ask for more people than are rostered.
+   */
+  crew?: CrewFitContext;
 }
 
 export function evaluateAircraftAssignment(
@@ -288,6 +298,20 @@ export function evaluateAircraftAssignment(
         `${sector.flightNumber} is planned on a ${sector.plannedTypeCode}`,
         `${aircraft.registration} is a ${aircraft.typeCode}. The sector still operates, but its capacity becomes ${aircraft.seatCapacity} seats and the crew complement is worked out against the substitute rather than the plan.`,
         { subject },
+      ),
+    );
+  }
+
+  // --- Can the rostered crew fly it? -----------------------------------------
+  // Cross-module rule 5: an aircraft change must still suit the people
+  // rostered to fly it, by rating and by complement.
+  if (context.crew) {
+    builder.merge(
+      evaluateCrewFit(
+        aircraft,
+        { flightId: sector.flightId, flightNumber: sector.flightNumber },
+        context.crew,
+        policy,
       ),
     );
   }

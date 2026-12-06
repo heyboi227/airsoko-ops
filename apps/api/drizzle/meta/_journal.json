@@ -57,6 +57,13 @@
       "when": 1788452419847,
       "tag": "0007_record_routes",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1788538819847,
+      "tag": "0008_crew_rostering",
+      "breakpoints": true
     }
   ]
 }

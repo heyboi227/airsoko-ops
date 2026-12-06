@@ -70,6 +70,7 @@ import {
   type ReturnLegFacts,
 } from "../../flights/state.ts";
 import { loadFleet } from "../../fleet/state.ts";
+import { loadCrewFit } from "../../crew/state.ts";
 import { actorOf, requireAuth, requirePermission } from "../auth.ts";
 import { ApiProblem, notFound, pathParam } from "../errors.ts";
 import { runIntent, type IntentResult } from "../../pipeline/runIntent.ts";
@@ -1477,15 +1478,19 @@ async function loadRotationFacts(
   executor: Executor = db,
 ): Promise<RotationFacts> {
   const sector = sectorToFly(flight, route, await plannedTypeFor(flight.scheduleId));
-  const [outboundFacts, leg] = await Promise.all([
+  const [outboundFacts, leg, outboundCrew] = await Promise.all([
     loadAssignmentFacts(aircraftIds, flight, executor),
     loadReturnLeg(flight, executor),
+    // An aircraft swap is a crew change too: the people rostered on the
+    // sector have to be rated on whatever replaces the airframe.
+    loadCrewFit({ flightId: flight.id, serviceDate: flight.serviceDate }, executor),
   ]);
 
   const alone = (candidate: CandidateAircraft) =>
     evaluateAircraftAssignment(candidate, sector, {
       now,
       policy: DEFAULT_POLICY,
+      crew: outboundCrew,
       ...outboundFacts(candidate.id),
     });
 
@@ -1495,7 +1500,10 @@ async function loadRotationFacts(
   }
 
   const legSector = sectorToFly(leg, legRoute, await plannedTypeFor(leg.scheduleId));
-  const legFacts = await loadAssignmentFacts(aircraftIds, leg, executor);
+  const [legFacts, legCrew] = await Promise.all([
+    loadAssignmentFacts(aircraftIds, leg, executor),
+    loadCrewFit({ flightId: leg.id, serviceDate: leg.serviceDate }, executor),
+  ]);
   const outboundCommitment = commitmentOf(flight, sector);
   const legCommitment = commitmentOf(leg, legSector);
 
@@ -1514,6 +1522,7 @@ async function loadRotationFacts(
         context: {
           now,
           policy: DEFAULT_POLICY,
+          crew: outboundCrew,
           maintenanceWindows: outbound.maintenanceWindows,
           commitments: [
             ...outbound.commitments.filter((item) => item.flightId !== leg.id),
@@ -1526,6 +1535,7 @@ async function loadRotationFacts(
         context: {
           now,
           policy: DEFAULT_POLICY,
+          crew: legCrew,
           maintenanceWindows: returning.maintenanceWindows,
           commitments: [
             ...returning.commitments.filter((item) => item.flightId !== flight.id),
@@ -1583,6 +1593,8 @@ async function loadCandidates(
       registration: aircraft.registration,
       serviceability: aircraft.serviceability,
       typeCode: aircraftTypes.icaoTypeCode,
+      typeRating: aircraftTypes.typeRating,
+      bodyType: aircraftTypes.bodyType,
       rangeNm: aircraftTypes.rangeNm,
       minimumTurnaroundMinutes: aircraftTypes.minimumTurnaroundMinutes,
       totalHours: aircraft.totalHours,
@@ -1619,6 +1631,8 @@ async function loadCandidates(
       registration: row.registration,
       serviceability: row.serviceability,
       typeCode: row.typeCode,
+      typeRating: row.typeRating,
+      bodyType: row.bodyType,
       rangeNm: row.rangeNm,
       minimumTurnaroundMinutes: row.minimumTurnaroundMinutes,
       seatCapacity: Object.values(seatsByCabin).reduce((sum, seats) => sum + seats, 0),

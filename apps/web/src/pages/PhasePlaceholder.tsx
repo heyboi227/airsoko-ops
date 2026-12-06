@@ -44,9 +44,9 @@ export function PhasePlaceholder() {
         </Typography>
         <Typography variant="caption" color="text.secondary">
           Built so far: the schema and the mutation pipeline, role-based access, Airports &amp;
-          Routes, the Fleet and its amenities, and the Flight Schedule. Everything above arrives
-          in the phase named beside it, and this page exists so that a gap reads as a gap rather
-          than as a screen that does not work.
+          Routes, the Fleet and its amenities, the Flight Schedule, Live Operations, the
+          Dashboard and Crew. Everything above arrives in the phase named beside it, and this
+          page exists so that a gap reads as a gap rather than as a screen that does not work.
         </Typography>
       </Paper>
     </Box>

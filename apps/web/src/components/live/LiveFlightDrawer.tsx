@@ -1,18 +1,28 @@
 import {
   Box,
   Button,
+  Chip,
   Divider,
   IconButton,
   LinearProgress,
   Paper,
+  Skeleton,
   Stack,
   Typography,
   Alert,
 } from "@mui/material";
+import { useQuery } from "@tanstack/react-query";
 import { Link as RouterLink } from "react-router-dom";
-import type { LiveFlight } from "@airsoko/contracts";
+import {
+  CREW_SECTION_LABELS,
+  crewSection,
+  type FlightCrew,
+  type LiveFlight,
+} from "@airsoko/contracts";
+import { apiRequest } from "../../api/client.ts";
 import { useAuth } from "../../auth/AuthContext.tsx";
 import { grouped } from "../../format.ts";
+import { seatLabel } from "../crew/crewParts.tsx";
 import { DelayChip, FlightStatusChip } from "../flight/FlightChips.tsx";
 import { CloseIcon } from "../icons.tsx";
 
@@ -200,14 +210,100 @@ export function LiveFlightDrawer({
           <br />
           Arrival: terminal {f.destination.terminal ?? "—"}, gate {f.destination.gate ?? "—"}
         </Typography>
+        {can("crew:read") ? <CrewOnBoard flightId={f.id} /> : null}
         <Typography variant="caption" color="text.secondary">
-          Crew assignments arrive in Phase 5. Passenger load and available seats arrive in Phase
-          6.
+          Passenger load and available seats arrive in Phase 6.
         </Typography>
         <Typography variant="caption" color="text.secondary">
           Observed {utc(t.observedAt)} UTC
         </Typography>
       </Stack>
     </Paper>
+  );
+}
+
+/**
+ * Who is flying it, read from the flight's own crew record -- the same request,
+ * under the same cache key, as the flight page -- so the map and the flight
+ * page cannot name different people.
+ */
+function CrewOnBoard({ flightId }: { flightId: string }) {
+  const crew = useQuery({
+    queryKey: ["flight", flightId, "crew"],
+    queryFn: () => apiRequest<FlightCrew>(`/api/flights/${flightId}/crew`),
+    refetchInterval: 60_000,
+  });
+  const data = crew.data;
+
+  return (
+    <Box data-testid="live-crew">
+      <Typography variant="overline">Crew</Typography>
+      {crew.isLoading ? <Skeleton variant="rounded" height={56} /> : null}
+      {crew.isError ? (
+        <Typography variant="caption" color="text.secondary" component="p">
+          The crew could not be loaded.
+        </Typography>
+      ) : null}
+      {data ? (
+        !data.aircraft ? (
+          <Typography variant="body2" color="text.secondary">
+            No airframe, so no complement to fill yet.
+          </Typography>
+        ) : (
+          <Stack spacing={0.75}>
+            <Stack
+              direction="row"
+              spacing={1}
+              useFlexGap
+              sx={{ alignItems: "center", flexWrap: "wrap" }}
+            >
+              {(["cockpit", "cabin"] as const).map((section) => {
+                const lines = data.complement.filter(
+                  (line) => crewSection(line.position) === section,
+                );
+                const required = lines.reduce((sum, line) => sum + line.required, 0);
+                const held = lines.reduce(
+                  (sum, line) => sum + Math.min(line.assigned, line.required),
+                  0,
+                );
+                return (
+                  <Typography key={section} variant="caption" color="text.secondary">
+                    {CREW_SECTION_LABELS[section]} {held}/{required}
+                  </Typography>
+                );
+              })}
+              {data.openPositions > 0 && data.status !== "cancelled" ? (
+                <Chip size="small" color="error" label={`${data.openPositions} open`} />
+              ) : null}
+            </Stack>
+            {data.assigned.length === 0 ? (
+              <Typography variant="body2" color="text.secondary">
+                Nobody rostered.
+              </Typography>
+            ) : (
+              <Box
+                component="ul"
+                sx={{ m: 0, p: 0, listStyle: "none", columns: 2, columnGap: 2 }}
+              >
+                {data.assigned.map((member) => (
+                  <Typography
+                    key={member.assignmentId}
+                    component="li"
+                    variant="body2"
+                    sx={{
+                      breakInside: "avoid",
+                      color: member.findings.length > 0 ? "warning.main" : "text.primary",
+                    }}
+                    title={member.findings.map((finding) => finding.title).join("; ")}
+                  >
+                    {seatLabel(member, member.position)}
+                  </Typography>
+                ))}
+              </Box>
+            )}
+          </Stack>
+        )
+      ) : null}
+    </Box>
   );
 }

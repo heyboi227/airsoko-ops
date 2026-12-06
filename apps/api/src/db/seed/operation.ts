@@ -89,6 +89,7 @@ export async function seedAircraftTypes(): Promise<number> {
     model: type.model,
     variant: type.variant,
     bodyType: type.bodyType,
+    typeRating: type.typeRating,
     engineModel: type.engineModel,
     rangeNm: type.rangeNm,
     cruiseSpeedKts: type.cruiseSpeedKts,
@@ -107,6 +108,7 @@ export async function seedAircraftTypes(): Promise<number> {
         rangeNm: sql`excluded.range_nm`,
         cruiseSpeedKts: sql`excluded.cruise_speed_kts`,
         minimumTurnaroundMinutes: sql`excluded.minimum_turnaround_minutes`,
+        typeRating: sql`excluded.type_rating`,
         updatedAt: SEED_EPOCH,
       },
     });
@@ -244,6 +246,8 @@ export async function seedNetwork(
   assigned: number;
   unassigned: GeneratedFlight[];
   rotationDelays: number;
+  /** Every flight generated, with the airframe the rotation gave it. */
+  generated: GeneratedFlight[];
 }> {
   const generatedRoutes = buildRoutes(stations);
 
@@ -444,6 +448,7 @@ export async function seedNetwork(
     assigned: rotation.assigned,
     unassigned: rotation.unassigned,
     rotationDelays: rotation.rotationDelays,
+    generated: generatedFlights,
   };
 }
 

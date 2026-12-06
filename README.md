@@ -8,11 +8,13 @@ Built against the brief in `docs/BRIEF.md`. Delivery is phased — see
 [`docs/STATE.md`](docs/STATE.md) for where it currently stands and
 [`docs/DECISIONS.md`](docs/DECISIONS.md) for why the architecture looks like this.
 
-**Phase 3 is complete.** Working end to end: Airports & Routes, the Fleet and its
-amenities, and the Flight Schedule — the board, the fleet timeline, the flight-control
-page, recurring schedules with per-occurrence exceptions, and the conflict checks that
-guard every change. Live Operations, Crew, Bookings and the rest say which phase builds
-them rather than showing a convincing mock.
+**Phase 5 is complete.** Working end to end: Airports & Routes, the Fleet and its
+amenities, the Flight Schedule — the board, the fleet timeline, the flight-control page,
+recurring schedules with per-occurrence exceptions, and the conflict checks that guard
+every change — Live Operations, the Dashboard, and Crew: profiles, ratings and checks,
+absences, the assignment board, and rostering checked against type rating, overlapping
+duty, availability and the duty limit. Bookings and the rest say which phase builds them
+rather than showing a convincing mock.
 
 ---
 
@@ -138,6 +140,29 @@ shows unavailable positions until an external provider is implemented.
 
 Scenario E is covered by `e2e/specs/live.api.spec.ts` and `live.ui.spec.ts`.
 Run `npm run test:e2e` with the API, web app and seeded database available.
+
+---
+
+## Crew
+
+Sign in as `crew@airsoko.example` and open **Crew**, or `/crew`. The **crew room** lists
+everyone with what they are doing now; a row opens the profile, with ratings, recurrent
+checks, absences, duty periods and roster. The **assignment board** sets a day's flights
+against the complement their aircraft need. **Short of crew only** narrows it to the flights
+with a seat open, and **Manage** opens a flight's crew beside the list.
+
+A seat is filled from the flight's crew panel, on the board or the flight page. The picker
+lists everyone who could hold the rank, each already judged against the sector, and the
+review checks again before anything is written. A missing or lapsed type rating, a lapsed
+check, an absence or an overlapping sector refuses the assignment with the reason; a duty
+past the limit, or a crew that would have to get to another airport first, is a warning to
+accept. Changing a flight's aircraft checks its crew the same way.
+
+The seed publishes the roster from two days back to two days ahead, with seven seats left
+open tomorrow. Later days are unrostered: they are the scheduler's to fill. Times on the crew
+screens are UTC. Duty limits and complement rules are demonstration values (see above).
+
+Scenario D is covered by `e2e/specs/crew.api.spec.ts` and `crew.ui.spec.ts`.
 
 ---
 

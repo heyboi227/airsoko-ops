@@ -2,7 +2,113 @@
 
 Where the build currently stands. Updated at the end of every phase.
 
-**Phase 4 — complete.** Next: Phase 5 (Crew).
+**Phase 5 — complete.** Next: Phase 6 (Bookings and inventory).
+
+---
+
+## What Phase 5 delivered
+
+**Gate (Scenario D):** a scheduler attempts to assign a pilot without the required aircraft
+rating or with an overlapping duty. The system presents a precise blocking reason and does
+not silently save an invalid assignment.
+
+**Met.** Scenario D passes at the API and in the browser, and its three `fixme` stubs have
+left `pending-scenarios.api.spec.ts`.
+
+- **Profiles, qualifications and availability.** 367 crew at two bases, each with rank, type
+  ratings held against a rating code rather than an aircraft type (decision 39), recurrent
+  checks shown as valid, expiring or lapsed, languages, absences, the roster from two days
+  back and the duty periods it makes. Absences are periods: recording one previews the
+  sectors it covers, then takes the person off each with an alert per open seat; withdrawing
+  one frees the days and puts nobody back (decision 41).
+- **Complement and assignments.** The complement follows the airframe: two pilots, a relief
+  pilot on a wide-body, one cabin crew member per fifty seats with a minimum of two, and a
+  purser from three (decision 42). Assigning and releasing go through the mutation pipeline:
+  preview, acknowledgement, audit and alerts, with the flight and the person locked so two
+  schedulers cannot fill one seat (decision 46). The candidate picker shows everyone who could
+  hold the rank with the verdict the review would give: clear first, refused last and greyed,
+  with the reason (decision 47).
+- **Overlap, qualification and duty checks.** Missing or lapsed type ratings, lapsed required
+  checks, absences, overlapping blocks, rank and open position block; the duty limit,
+  positioning and base warn (decision 43). Duty is derived from the flights and never stored:
+  report from the timetable, release from the expected arrival, periods joined by breaks
+  shorter than the minimum rest, a 13-hour limit and 16 hours augmented (decision 40). Every
+  person on a flight is judged again on each read, so a lapse or an overrunning delay shows
+  against their name.
+- **An aircraft swap checks the crew.** A pilot on the sector who is not rated on the new
+  airframe blocks the swap; positions the new airframe adds are a warning (decision 44).
+- **Screens.** **Crew** has a crew room (filters kept in the URL, a profile drawer with
+  ratings, checks, absences, duties and roster) and an assignment board (a day's flights
+  against their complement, a "short of crew only" filter, each flight's crew in a drawer).
+  The flight page has a crew panel with assign and release; the live drawer shows the crew
+  from the same flight record; the dashboard has a crew panel linking to the short flights.
+- **Seed.** Five published days (two flown, today, two ahead), pairings that keep a crew with
+  its aeroplane through a duty, and the cases the screens exist to show placed on purpose,
+  including seven open seats tomorrow (decision 45). Crew assignments and absences made
+  through the application are recorded seed data (decision 32).
+
+### Verify it
+
+Sign in as `crew@airsoko.example`. In **Crew**, search for `SO-1004` and open the profile: the
+A320 rating reads **Lapsed**. Switch to **Assignment board**, step to tomorrow and tick
+**Short of crew only**: seven flights are short of one seat each, and **Manage** opens one
+flight's crew beside the list. Then open a flight four or more days out, flown by an A320, and
+choose **Assign a captain**. Search for `SO-1201`, a captain rated on the ATR 72 only. The row
+already reads "Not rated on the A320", and **Review** shows one blocking conflict, naming the
+airframe and the rating held, with **Assign** disabled. Roster a clear captain on one sector and
+try them on a sector whose block overlaps it: the review names the first flight, as a link.
+
+`crew.api.spec.ts` covers Scenario D (the rating, the overlap, and nothing persisted after
+either refusal, read from the flight, the person and the board), plus the assign and release
+round trip, the picker's order, the board against each flight and the dashboard, an absence
+from preview to withdrawal, and the permission boundary. `crew.ui.spec.ts` drives Scenario D
+in the browser, the board, the crew room and a role without crew access. Two
+`recorded-entries.api.spec.ts` tests pin crew assignments and absences as recorded entries.
+`packages/domain/src/crew.test.ts`, `packages/domain/src/rules/crew.test.ts` and
+`apps/api/src/db/seed/crew.test.ts` cover the duty model, the rules and the seed's roster.
+
+### Verification results
+
+- `npm run verify` passed: all workspaces type-check, lint and format checks pass, 322 unit
+  tests pass (247 at Phase 4), and both production builds succeed with every chunk inside its
+  budget.
+- `npm run test:e2e` passed: 139 acceptance tests, with the six remaining
+  future-phase scenarios (B and F) still skipped.
+- The crew screens were checked in a browser at 1,600px: the crew room, the profile drawer, the
+  board and its drawer, the picker and the refusal in the review. The production build was
+  loaded too, since the crew screens' weight moved the data layer into a chunk of its own
+  (decision 38).
+
+The main additions are `packages/domain/src/crew.ts`, `packages/domain/src/rules/crew.ts`,
+`packages/contracts/src/crew.ts`, `apps/api/src/crew/state.ts`,
+`apps/api/src/http/routes/crew.routes.ts`, `apps/api/src/http/routes/flight-crew.routes.ts`,
+`apps/api/src/db/seed/crew.ts`, migration `0008_crew_rostering.sql`,
+`apps/web/src/pages/CrewPage.tsx` and `apps/web/src/components/crew/`.
+
+### Known limitations
+
+- **Positioning is not modelled.** There is no deadhead sector to put a crew on. Seven seeded
+  sectors that start away from a base carry honest positioning or base warnings (decision 45).
+- **`crew:assign` is unused.** The crew scheduler holds it, but assignment is gated on
+  `flight:assign_crew`, which the operations controller also holds. One of the two should go;
+  until then `flight:assign_crew` is the one checked.
+- **No editing of people.** Profiles, ratings and recurrent checks come from the seed; there is
+  no form for them yet.
+- **Crew follow the assigned airframe, not the planned type.** A flight with no aircraft has no
+  complement and cannot be crewed: 16 of tomorrow's flights, because tails still end the day
+  where their last sector left them (Phase 3's known simplification).
+- **Cancelling a flight does not release its crew.** The panel offers the release, with no
+  warning about the seat; doing it as part of cancellation is Scenario B, in Phase 7.
+- **Open-seat alerts stay open when the seat is filled.** Nothing resolves alerts before
+  Phase 7, so acceptance runs add open alerts until the next reseed.
+- **Nobody is rostered from three days out.** Those days are the scheduler's by design.
+- **Withdrawing an absence puts nobody back**, by design (decision 41).
+- **A reseed replaces only the seed's own crew rows.** An absence or assignment made through
+  the application with recording declined survives it, unless the seed rosters the same person
+  on the same flight.
+- **The production web build does not ship MapLibre's worker** (found in Phase 5, from Phase 4).
+  Served from the build, `/live` logs "Worker failed to load"; the dev server, which every
+  acceptance test uses, is unaffected.
 
 ---
 
@@ -258,16 +364,20 @@ season shortened by an edit survived a reseed; and `z.coerce.boolean()` read the
 
 ---
 
-## Next: Phase 5 — Crew
+## Next: Phase 6 — Bookings and inventory
 
-Profiles, qualifications and availability; cockpit and cabin complement;
-assignment with overlap, type-rating and duty warnings. Scenario D is the next
-acceptance gate. The live drawer can then display crew from the same flight record.
+PNR and passenger administration; cabins and fare products; seat inventory and
+assignments; capacity propagation after an aircraft change. Scenario F is the next
+acceptance gate: its rule already runs on every aircraft assignment and has nothing
+to fire on until a seat is sold. The flight page's passenger panel and the live
+drawer's passenger load are waiting on it.
 
 ## Open questions
 
 None blocking. Phase 4 settled transport on authenticated polling and bundled
 offline land. A real tile source and a real telemetry adapter remain optional.
+Whether positioning (deadhead) sectors should be modelled is open; nothing in the
+brief asks for it, and the rules already say where it would be needed.
 
 ---
 

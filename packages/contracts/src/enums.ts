@@ -222,6 +222,25 @@ export const CREW_DUTY_STATUSES = [
 export const crewDutyStatusSchema = z.enum(CREW_DUTY_STATUSES);
 export type CrewDutyStatus = z.infer<typeof crewDutyStatusSchema>;
 
+/**
+ * Why someone cannot be rostered for a stretch of days. Each is also the duty
+ * status the person shows while the period runs, which is why the names match:
+ * status is derived from these periods and the roster, never stored.
+ */
+export const CREW_UNAVAILABILITY_KINDS = [
+  "leave",
+  "sick",
+  "training",
+  "unavailable",
+] as const satisfies readonly CrewDutyStatus[];
+export const crewUnavailabilityKindSchema = z.enum(CREW_UNAVAILABILITY_KINDS);
+export type CrewUnavailabilityKind = z.infer<typeof crewUnavailabilityKindSchema>;
+
+/** The two halves of a complement: who flies the aeroplane, and who looks after the cabin. */
+export const CREW_SECTIONS = ["cockpit", "cabin"] as const;
+export const crewSectionSchema = z.enum(CREW_SECTIONS);
+export type CrewSection = z.infer<typeof crewSectionSchema>;
+
 // --- Bookings --------------------------------------------------------------
 
 export const BOOKING_STATUSES = [
