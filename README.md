@@ -138,8 +138,14 @@ external tile or font service, using bundled Natural Earth land data.
 `VITE_MAP_TILE_URL` optionally adds a raster source. `TELEMETRY_PROVIDER=external`
 shows unavailable positions until an external provider is implemented.
 
+A production build ships MapLibre's worker as `assets/maplibre-gl-worker-<hash>.mjs`;
+whatever serves `apps/web/dist` must send `.mjs` files as JavaScript, or the map
+loads nothing (decision 48).
+
 Scenario E is covered by `e2e/specs/live.api.spec.ts` and `live.ui.spec.ts`.
 Run `npm run test:e2e` with the API, web app and seeded database available.
+`production-build.ui.spec.ts` opens the same page from the production build, so
+run `npm run build --workspace @airsoko/web` first; without a build it is skipped.
 
 ---
 

@@ -1,11 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Box, Button, Stack, Typography } from "@mui/material";
-import { Map as LibreMap, Marker, NavigationControl, type GeoJSONSource } from "maplibre-gl";
+import {
+  Map as LibreMap,
+  Marker,
+  NavigationControl,
+  setWorkerUrl,
+  type GeoJSONSource,
+} from "maplibre-gl";
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import type { FeatureCollection, MultiLineString, Point } from "geojson";
 import { greatCirclePath } from "@airsoko/domain";
 import type { LiveFlight } from "@airsoko/contracts";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./live.css";
+
+// MapLibre parses every source in a Web Worker, and left to itself it looks
+// for the worker's file beside its own module. The dev server serves
+// node_modules as they are, so the file is there. A production build is not:
+// MapLibre becomes one of our chunks, the bundler cannot follow the address it
+// computes, and nothing copies the file into `dist`. The request then falls
+// through to index.html and the map comes up as an empty sea. Importing the
+// file with `?url` makes the build emit it and tells us where; MapLibre must
+// be given that address before the first map is created (decision 48).
+setWorkerUrl(workerUrl);
 
 export interface MapStation {
   iataCode: string;

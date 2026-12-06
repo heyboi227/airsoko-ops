@@ -33,6 +33,39 @@ function chunkBudget(): Plugin {
   };
 }
 
+// The live map needs MapLibre's worker shipped beside the chunks and its
+// address compiled into them; LiveMap.tsx arranges both. The dev server needs
+// neither, so a build without them looks fine until /live is opened from it,
+// where the map has nothing on it (decision 48). That is an error, not advice.
+const MAPLIBRE_WORKER = /^assets\/maplibre-gl-worker-[\w-]+\.mjs$/;
+
+function maplibreWorker(): Plugin {
+  return {
+    name: "airsoko:maplibre-worker",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      const outputs = Object.values(bundle);
+      const worker = outputs.find(
+        (output) => output.type === "asset" && MAPLIBRE_WORKER.test(output.fileName),
+      );
+      if (!worker)
+        this.error(
+          "MapLibre's worker is not in the build, so /live would draw nothing. " +
+            "LiveMap.tsx must import maplibre-gl/dist/maplibre-gl-worker.mjs?url " +
+            "and pass it to setWorkerUrl().",
+        );
+      const used = outputs.some(
+        (output) => output.type === "chunk" && output.code.includes(worker.fileName),
+      );
+      if (!used)
+        this.error(
+          `${worker.fileName} is in the build but no chunk refers to it, so MapLibre ` +
+            "would look for its worker somewhere else. Is setWorkerUrl() still called?",
+        );
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   // An empty prefix loads unprefixed values as well, so WEB_PORT is visible
   // to this config. Only VITE_-prefixed values are ever handed to the client.
@@ -40,7 +73,7 @@ export default defineConfig(({ mode }) => {
   const port = Number.parseInt(env.WEB_PORT ?? "", 10) || 5273;
 
   return {
-    plugins: [react(), chunkBudget()],
+    plugins: [react(), chunkBudget(), maplibreWorker()],
     envDir,
     resolve: {
       alias: [

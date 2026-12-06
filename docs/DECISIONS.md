@@ -283,6 +283,9 @@ Both are in `apps/web/vite.config.ts` and both are load-bearing:
    string aliases are prefix matches and would rewrite
    `maplibre-gl/dist/maplibre-gl.css` into a path inside the `.mjs` file.
 
+Both were found under the dev server, which is how a third went unnoticed until Phase 5: a
+production build has to ship the worker itself and tell MapLibre where it is (decision 48).
+
 ### A diagnostic note worth keeping
 
 Most of the spike was spent chasing a map that rendered nothing, and two of the three
@@ -1228,3 +1231,50 @@ verdict the review would give, ordered clear first, then needing acknowledgement
 refused ones shown greyed with the reason rather than hidden, because "why can't I use her?" is
 the scheduler's question. It is gated on `flight:assign_crew`, the mutation's own permission, and
 choosing someone runs the rule again inside the transaction that would write the assignment.
+
+---
+
+## 48. The production build ships MapLibre's worker, as MapLibre published it
+
+**Decided.** `LiveMap.tsx` imports `maplibre-gl/dist/maplibre-gl-worker.mjs` with Vite's `?url`
+suffix and passes the address to MapLibre's `setWorkerUrl()` when the live page's code loads,
+before any map exists. The build emits the file byte for byte, under a hashed name
+(`assets/maplibre-gl-worker-<hash>.mjs`), and compiles its address into the `maplibre` chunk.
+Under the dev server the same import resolves to the file in `node_modules` that was always
+loaded there.
+
+**Why the build was broken.** MapLibre parses every source, the land, the routes and the
+station dots, in a Web Worker, and it finds the worker's file beside its own module:
+`new URL("./maplibre-gl-worker.mjs", import.meta.url)`. The dev server serves `node_modules`
+as they are, so the file was always there, and the dev server is what every acceptance test
+drove. A build makes MapLibre's module a chunk in `dist/assets/`; the bundler cannot follow an
+address computed at run time, so nothing put the worker beside it. Served from the build, the
+request for `assets/maplibre-gl-worker.mjs` fell through to `index.html`, the browser refused
+HTML as a worker script, and MapLibre logged "Worker failed to load". The map's `load` event
+never fired, so `/live` showed the water background under "A map layer could not load": no
+land, no routes, no stations, and no aircraft, since the markers wait for the map. It had been
+so since the live map arrived in Phase 4; it was found in Phase 5.
+
+**The file is shipped, not rebuilt.** It is self-contained, with no imports of its own, so it
+works from any address. `?worker` would have sent half a megabyte that MapLibre has already
+built through our bundler a second time, to come out as something MapLibre never tested. A
+plugin copying the file to a fixed name would work, but a fixed name cannot be cached for long,
+and the hash is what lets a MapLibre upgrade reach a browser holding the last one. The worker
+is an asset rather than a chunk, so the chunk budget (decision 38) does not count it; like
+MapLibre's chunk, it is fetched only when `/live` opens.
+
+**Two checks hold it, since the dev server cannot see the fault.** A plugin in
+`apps/web/vite.config.ts` fails the build when the worker is not in it, or is in it with no
+chunk referring to it, which is what removing the `setWorkerUrl()` call leaves.
+`e2e/specs/production-build.ui.spec.ts` opens `/live` from `apps/web/dist`, as
+`production-build.api.spec.ts` boots the API bundle: the page is answered from the build at the
+address the API trusts, and the test fails unless the map loads and everything the page asked
+for was in the build. CI's acceptance job builds both workspaces before the suite.
+
+**What a host must do.** Send `.mjs` files as JavaScript: browsers refuse a module worker that
+arrives as anything else. Vite's preview server does; a host the app is deployed to should be
+checked. The worker's last line names a source map the build does not ship, so browser
+developer tools say they cannot load it. Nothing else notices.
+
+Revisit if MapLibre ships its worker inline or stops looking for it beside its module. Either
+would make the import and both checks redundant.

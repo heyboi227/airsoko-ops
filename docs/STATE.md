@@ -106,9 +106,9 @@ The main additions are `packages/domain/src/crew.ts`, `packages/domain/src/rules
 - **A reseed replaces only the seed's own crew rows.** An absence or assignment made through
   the application with recording declined survives it, unless the seed rosters the same person
   on the same flight.
-- **The production web build does not ship MapLibre's worker** (found in Phase 5, from Phase 4).
-  Served from the build, `/live` logs "Worker failed to load"; the dev server, which every
-  acceptance test uses, is unaffected.
+
+The production web build's missing MapLibre worker, listed here at the end of Phase 5, has
+since been fixed (see Phase 4's **Fixed since**).
 
 ---
 
@@ -271,6 +271,20 @@ Implementation details and the polling decision are recorded in decision 35.
   wrong tail for every test after it. The test now reads the return leg before the
   release, includes it in the restore only when the same airframe flew it, and checks
   that the leg ends on the tail it started with.
+- **The production build drew an empty map.** MapLibre parses the map's data in a Web
+  Worker and looks for the worker's file beside its own module. The dev server serves
+  `node_modules` as they are, so the file was always there, and the dev server is all the
+  acceptance tests drove. The build bundles MapLibre into a chunk and never copied the
+  worker, so served from `dist`, `/live` asked for `assets/maplibre-gl-worker.mjs`, got
+  `index.html` and logged "Worker failed to load". The map never finished loading: water
+  and nothing else, no land, routes, stations or aircraft (the markers wait for the map),
+  and "A map layer could not load" across it. It was found during Phase 5. `LiveMap.tsx`
+  now imports the worker with `?url`, so the build ships the file unchanged under a hashed
+  name, and gives its address to MapLibre's `setWorkerUrl()`. The build fails if the
+  worker is missing or nothing refers to it, and `production-build.ui.spec.ts` opens
+  `/live` from `apps/web/dist` and fails unless the map loads with nothing missing. CI's
+  acceptance job now builds the web app as well as the API before the suite. Recorded in
+  decision 48.
 
 ---
 
