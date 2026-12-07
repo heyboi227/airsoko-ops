@@ -395,6 +395,28 @@ brief asks for it, and the rules already say where it would be needed.
 
 ---
 
+## Since Phase 5: the web app is built for production
+
+Every web build since 1 September was a development build. The repository's one `.env` is read
+by the API and by Vite. `.env.example` set `NODE_ENV=development` for the API, which runs as
+development without it, and Vite took the line as a request for a development build. So the
+bundles shipped React's development runtime and, for every component, the absolute path of its
+source file on the machine that built it. `.env.example` no longer sets `NODE_ENV`, and the web
+build stops, naming the fix, if Vite would build anything but production (decision 49).
+
+**An existing checkout needs one edit: delete the `NODE_ENV=development` line from `.env`.**
+Until then `npm run build`, and so `npm run verify`, stop with a message saying so. Nothing else
+changes. The API, the seed and recording behave as they did, because the line only restated the
+API's default.
+
+Built for production, a first visit downloads 1,044 kB instead of 1,505 kB, and 307 kB gzipped
+instead of 412 kB; decision 38 has the sizes by chunk. Every page of the production build was
+opened in a browser without an error, and the 44 browser tests pass against it as they do against
+the dev server. `npm run verify` passes, and the acceptance run is unchanged: 140 tests pass, with
+Scenarios B and F still skipped.
+
+---
+
 ## Since Phase 3: recorded entries
 
 Entries made through the application are seed data now (decision 32). The mutation

@@ -996,6 +996,13 @@ release of the app no longer invalidates the data layer in the browser's cache. 
 page on demand was the other way under the budget, and it was not taken: the page brings no
 library of its own, which is this decision's test for a page that waits.
 
+**Every size above was measured on a development build** (decision 49): until December the shared
+`.env` made every web build one. Built for production, React is 218 kB, MUI's components 328 kB,
+its styling layer 102 kB, `data` 166 kB and `index` 230 kB, and the dashboard's chunk 311 kB. A
+first visit downloads 1,044 kB, 307 kB gzipped, and every chunk but MapLibre's is inside the
+budget with room. `index` and `data` together would now come to 396 kB, so the budget no longer
+needs them apart; the split stays for the caching reason given above.
+
 ---
 
 ## 39. A type rating is a licence endorsement, not an aircraft type
@@ -1278,3 +1285,42 @@ developer tools say they cannot load it. Nothing else notices.
 
 Revisit if MapLibre ships its worker inline or stops looking for it beside its module. Either
 would make the import and both checks redundant.
+
+---
+
+## 49. NODE_ENV is the process's to set, not the shared .env's
+
+**Decided.** `.env.example` no longer sets `NODE_ENV`, and a plugin in `apps/web/vite.config.ts`
+stops any web build that Vite would not make for production.
+
+**What went wrong.** One `.env` at the repository root serves every workspace: the API reads it
+through dotenv, the web app through Vite's `envDir`. `.env.example` has set `NODE_ENV=development`
+since Phase 0, for the API. Vite reads the same line as a request for a development build, which
+is how its documentation says to ask for one. So from 1 September, when the web app began reading
+the root `.env`, every build of it was a development build, Phases 3 to 5 included: React's
+development runtime, the development paths through MUI and React Router, and for every component
+the absolute path of its source file on the machine that built it, shipped to every browser.
+Nothing in the app reads `import.meta.env.DEV`, so nothing behaved differently and nothing
+noticed. It was found from one of those paths, in a production chunk, while fixing MapLibre's
+worker (decision 48).
+
+**Why the line goes, rather than the build working round it.** The API was the line's only
+intended reader, and it runs as development without one: `NODE_ENV` defaults to development in
+`apps/api/src/env.ts`, which keeps the debug log, a seed that will run and recorded entries
+(decision 32) as they were. Vite offers no public way to ignore the line. It settles whether a
+build is for production after the config has run, from `NODE_ENV` as the shell gave it or, failing
+that, as the `.env` gives it, and the switch it keys on, `VITE_USER_NODE_ENV`, is internal.
+Defining `process.env.NODE_ENV` in the config would put the libraries on their production paths
+and leave Vite and the React plugin building for development. A second env file for the web app
+would undo the single file the workspaces share on purpose. A deployed API should be given
+`NODE_ENV=production` by its environment, which dotenv never overrides.
+
+**Why the build stops rather than warns.** Every `.env` copied before this change still has the
+line, and a warning in a build log is the kind decision 38 found people had stopped reading. The
+plugin asks Vite whether the build is for production (`config.isProduction`) and, if not, stops
+with the fix in the message. `NODE_ENV=development` in the shell is refused the same way.
+`vite build --mode development` changes the mode, not `NODE_ENV`, and still builds.
+
+**What it saves.** A first visit downloads 1,044 kB instead of 1,505 kB, 307 kB gzipped instead of
+412 kB. Decision 38 has the sizes by chunk. MapLibre's chunk and its worker are the same in either
+mode.
