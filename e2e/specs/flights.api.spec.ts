@@ -775,8 +775,13 @@ test.describe("flight control", () => {
   test("changing a gate is recorded and reported back", async ({ request }) => {
     const token = await signIn(request, ACCOUNTS.opsController);
     const date = await futureDate(request, token);
-    const target = (await flights(request, token, { from: date, to: date }))?.items[0];
-    if (!target) throw new Error("No flight on the chosen date.");
+    // Not simply the first: the seed cancels about one flight in forty, and a
+    // cancelled flight has no gate to move -- so on some days the first flight
+    // out would be refused and this would fail by the calendar.
+    const target = (await flights(request, token, { from: date, to: date })).items.find(
+      (item) => item.status === "scheduled",
+    );
+    if (!target) throw new Error("No scheduled flight on the chosen date.");
 
     const preview = (await (
       await request.post(`/api/flights/${target.id}/gate`, {
