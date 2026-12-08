@@ -10,7 +10,7 @@ import {
 import { resolveStations } from "./reference/index.ts";
 import { CREW_CASES } from "./reference/crew.ts";
 import { assignRotations, buildFlights, buildRoutes, buildSchedules } from "./generate.ts";
-import { unserviceableRegistrations } from "./maintenance.ts";
+import { unserviceableRegistrations } from "./maintenance-plan.ts";
 import {
   ROSTER_DAYS_AFTER,
   ROSTER_DAYS_BEFORE,
@@ -20,7 +20,7 @@ import {
   toSeedSectors,
   type SeedCrewMember,
   type SeedSector,
-} from "./crew.ts";
+} from "./crew-roster.ts";
 
 /**
  * The seeded crew room and roster, judged by the rules the application uses.

@@ -65,7 +65,7 @@ from preview to withdrawal, and the permission boundary. `crew.ui.spec.ts` drive
 in the browser, the board, the crew room and a role without crew access. Two
 `recorded-entries.api.spec.ts` tests pin crew assignments and absences as recorded entries.
 `packages/domain/src/crew.test.ts`, `packages/domain/src/rules/crew.test.ts` and
-`apps/api/src/db/seed/crew.test.ts` cover the duty model, the rules and the seed's roster.
+`apps/api/src/db/seed/crew-roster.test.ts` cover the duty model, the rules and the seed's roster.
 
 ### Verification results
 
@@ -82,7 +82,7 @@ in the browser, the board, the crew room and a role without crew access. Two
 The main additions are `packages/domain/src/crew.ts`, `packages/domain/src/rules/crew.ts`,
 `packages/contracts/src/crew.ts`, `apps/api/src/crew/state.ts`,
 `apps/api/src/http/routes/crew.routes.ts`, `apps/api/src/http/routes/flight-crew.routes.ts`,
-`apps/api/src/db/seed/crew.ts`, migration `0008_crew_rostering.sql`,
+`apps/api/src/db/seed/crew-roster.ts`, migration `0008_crew_rostering.sql`,
 `apps/web/src/pages/CrewPage.tsx` and `apps/web/src/components/crew/`.
 
 ### Known limitations

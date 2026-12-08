@@ -9,7 +9,8 @@ import { resolveCountries, resolveStations } from "./reference/index.ts";
 import { DEMO_PASSWORD, SEED_USERS, deterministicSalt } from "./users.ts";
 import { seedAircraftTypes, seedAirlines, seedFleet, seedNetwork } from "./operation.ts";
 import { seedAmenities, seedMaintenance } from "./maintenance.ts";
-import { ROSTER_DAYS_AFTER, ROSTER_DAYS_BEFORE, seedCrew } from "./crew.ts";
+import { ROSTER_DAYS_AFTER, ROSTER_DAYS_BEFORE } from "./crew-roster.ts";
+import { seedCrew } from "./crew.ts";
 import { applyRecordedEntries } from "../recorded/replay.ts";
 
 /**

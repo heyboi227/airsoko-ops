@@ -21,7 +21,7 @@ import {
   buildSchedules,
   type GeneratedFlight,
 } from "./generate.ts";
-import { unserviceableRegistrations } from "./maintenance.ts";
+import { unserviceableRegistrations } from "./maintenance-plan.ts";
 import { ownEveryColumn } from "./upsert.ts";
 
 /**
