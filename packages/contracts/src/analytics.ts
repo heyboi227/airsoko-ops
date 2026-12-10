@@ -89,6 +89,33 @@ export const pendingSectionSchema = z.object({
 });
 export type PendingSection = z.infer<typeof pendingSectionSchema>;
 
+/**
+ * The crew picture for the operating day. Every figure is derived: status from
+ * the roster and unavailability periods, duty length from the flights.
+ */
+export const crewSummarySchema = z.object({
+  available: z.literal(true),
+  /** Active crew on the books. */
+  total: z.number().int(),
+  /** Inside a duty period right now. */
+  onDuty: z.number().int(),
+  /** Rostered on at least one of the day's flights. */
+  rostered: z.number().int(),
+  /** On leave, sick, in training or otherwise away right now. */
+  unavailable: z.number().int(),
+  /** Duty periods touching the day within the policy margin of the limit. */
+  approachingDutyLimit: z.number().int(),
+  /** Duty periods touching the day already past the limit. */
+  overDutyLimit: z.number().int(),
+  /** The day's flights, with an airframe, short of a required position. */
+  flightsShortOfCrew: z.number().int(),
+  /** Required positions on those flights with nobody in them. */
+  openPositions: z.number().int(),
+  /** The day's flights with no airframe, whose complement is not yet known. */
+  flightsWithoutComplement: z.number().int(),
+});
+export type CrewSummary = z.infer<typeof crewSummarySchema>;
+
 export const dashboardSchema = z.object({
   /** The operating day this describes, in the hub's local calendar. */
   date: localDateSchema,
@@ -103,8 +130,7 @@ export const dashboardSchema = z.object({
 
   /** Null once Phase 6 lands bookings. */
   passengers: pendingSectionSchema,
-  /** Null once Phase 5 lands crew. */
-  crew: pendingSectionSchema,
+  crew: crewSummarySchema,
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;
 

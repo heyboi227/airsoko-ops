@@ -126,9 +126,12 @@ test.describe("the flight-control page", () => {
     await expect(page.getByText("Pushback")).toBeVisible();
     await expect(page.getByText("On blocks")).toBeVisible();
 
-    // Crew and inventory say which phase brings them rather than rendering an
-    // empty table that reads as a fault.
-    await expect(page.getByText("Phase 5")).toBeVisible();
+    // The crew comes from the roster now. Inventory still says which phase
+    // brings it rather than rendering an empty table that reads as a fault.
+    await expect(page.getByTestId("flight-crew-panel")).toBeVisible();
+    await expect(
+      page.getByTestId("flight-crew-panel").getByText(/^Reports \d{2}:\d{2}Z/),
+    ).toBeVisible();
     await expect(page.getByText("Phase 6")).toBeVisible();
   });
 

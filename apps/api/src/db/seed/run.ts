@@ -9,6 +9,8 @@ import { resolveCountries, resolveStations } from "./reference/index.ts";
 import { DEMO_PASSWORD, SEED_USERS, deterministicSalt } from "./users.ts";
 import { seedAircraftTypes, seedAirlines, seedFleet, seedNetwork } from "./operation.ts";
 import { seedAmenities, seedMaintenance } from "./maintenance.ts";
+import { ROSTER_DAYS_AFTER, ROSTER_DAYS_BEFORE } from "./crew-roster.ts";
+import { seedCrew } from "./crew.ts";
 import { applyRecordedEntries } from "../recorded/replay.ts";
 
 /**
@@ -209,6 +211,29 @@ async function main(): Promise<void> {
   logger.info(
     `  amenities: ${amenityCounts.amenities} configured, ${amenityCounts.assignments} assignments`,
   );
+
+  const timeZones = new Map(stations.map((station) => [station.iataCode, station.timeZone]));
+  const crew = await seedCrew(network.generated, day, now, (iata) => {
+    const zone = timeZones.get(iata);
+    if (!zone) throw new Error(`No time zone for crew base ${iata}.`);
+    return zone;
+  });
+  const roster = crew.roster;
+  logger.info(`  crew:      ${crew.people} people, ${crew.absences} absences on the books`);
+  logger.info(
+    `  roster:    ${roster.pairings} duties, ${roster.filled} of ${roster.required} positions filled ` +
+      `(${roster.assignments.length} sector assignments, published ${ROSTER_DAYS_BEFORE} days back to ${ROSTER_DAYS_AFTER} ahead)`,
+  );
+  for (const gap of roster.deliberate) {
+    logger.info(`  open on purpose: ${gap.position} on ${gap.flightNumbers.join(", ")}`);
+  }
+  const unfilled = Object.entries(roster.unfilled);
+  if (unfilled.length > 0) {
+    logger.info(
+      `  ${unfilled.map(([position, count]) => `${count} ${position}`).join(", ")} ` +
+        `positions nobody could fill (rest, rating, location or absence).`,
+    );
+  }
 
   // After the fixtures, deliberately: an entry an operator made on top of a
   // seeded row -- a gate moved, a delay recorded -- must land after the seed

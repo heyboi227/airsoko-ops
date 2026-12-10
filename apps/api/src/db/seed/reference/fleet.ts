@@ -21,6 +21,8 @@ export interface SeedAircraftType {
   model: string;
   variant: string | null;
   bodyType: AircraftBodyType;
+  /** The licence endorsement that flies it. One rating covers the A320 family. */
+  typeRating: string;
   engineModel: string;
   rangeNm: number;
   cruiseSpeedKts: number;
@@ -54,6 +56,7 @@ export const SEED_AIRCRAFT_TYPES: readonly SeedAircraftType[] = [
     model: "A319",
     variant: "100",
     bodyType: "narrow_body",
+    typeRating: "A320",
     engineModel: "CFM56-5B6",
     rangeNm: 3750,
     cruiseSpeedKts: 447,
@@ -86,6 +89,7 @@ export const SEED_AIRCRAFT_TYPES: readonly SeedAircraftType[] = [
     model: "A320",
     variant: "200",
     bodyType: "narrow_body",
+    typeRating: "A320",
     engineModel: "CFM56-5B4",
     rangeNm: 3300,
     cruiseSpeedKts: 447,
@@ -118,6 +122,7 @@ export const SEED_AIRCRAFT_TYPES: readonly SeedAircraftType[] = [
     model: "A320neo",
     variant: null,
     bodyType: "narrow_body",
+    typeRating: "A320",
     engineModel: "LEAP-1A26",
     rangeNm: 3500,
     cruiseSpeedKts: 455,
@@ -150,6 +155,7 @@ export const SEED_AIRCRAFT_TYPES: readonly SeedAircraftType[] = [
     model: "ATR 72",
     variant: "600",
     bodyType: "regional",
+    typeRating: "ATR72",
     engineModel: "PW127M",
     // The range constraint that makes the regional sub-fleet interesting: it
     // physically cannot fly most of the network, which is a real conflict for
@@ -177,6 +183,7 @@ export const SEED_AIRCRAFT_TYPES: readonly SeedAircraftType[] = [
     model: "A330",
     variant: "200",
     bodyType: "wide_body",
+    typeRating: "A330",
     engineModel: "Trent 772B-60",
     rangeNm: 7250,
     cruiseSpeedKts: 470,

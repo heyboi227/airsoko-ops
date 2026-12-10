@@ -4,6 +4,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { ACCOUNTS, auth, signIn } from "../support/api.ts";
+import {
+  acceptableCandidate,
+  dayFromToday,
+  readJson,
+  uncrewedA320Sectors,
+} from "../support/crew.ts";
 
 /**
  * Recorded entries: what an operator makes through the application is seed
@@ -356,6 +362,98 @@ test.describe("recorded entries", () => {
       for (const path of cabinFiles) rmSync(path, { force: true });
       // Retired, not recorded: the registration is free again for the next run.
       await mutate(request, "POST", `/api/aircraft/${id}/retire`, token, {}, false);
+    }
+  });
+
+  test("a crew assignment is recorded, and its release leaves a tombstone", async ({
+    request,
+  }) => {
+    const token = await signIn(request, ACCOUNTS.crewScheduler);
+    const [flight] = await uncrewedA320Sectors(request, token);
+    if (!flight) throw new Error("unreachable");
+    const officer = await acceptableCandidate(request, token, flight.flightId, "first_officer");
+    const path = `/api/flights/${flight.flightId}/crew`;
+
+    const applied = await mutate(
+      request,
+      "POST",
+      path,
+      token,
+      { crewMemberId: officer.crewMemberId, position: "first_officer" },
+      true,
+    );
+    const { assignmentId } = applied.assignment as { assignmentId: string };
+    const file = entryPath("crew-assignments", assignmentId);
+    let released = false;
+
+    try {
+      expect(existsSync(file), `${file} should exist`).toBe(true);
+      const entry = readEntry(file);
+      expect(entry.kind).toBe("crew_assignment");
+      // Readable in `git status` without opening the file.
+      expect(entry.label).toBe(
+        `${officer.employeeId} as first officer on ${flight.flightNumber} ${flight.serviceDate}`,
+      );
+      expect(entry.row?.id).toBe(assignmentId);
+      expect(entry.row?.flightInstanceId).toBe(flight.flightId);
+      expect(entry.row?.crewMemberId).toBe(officer.crewMemberId);
+      expect(entry.row?.position).toBe("first_officer");
+
+      await mutate(request, "DELETE", `${path}/${assignmentId}`, token, {}, true);
+      released = true;
+      const tombstone = readEntry(file);
+      expect(tombstone.deleted).toBe(true);
+      expect(tombstone.kind).toBe("crew_assignment");
+      expect(tombstone.row).toBeUndefined();
+    } finally {
+      rmSync(file, { force: true });
+      if (!released)
+        await mutate(request, "DELETE", `${path}/${assignmentId}`, token, {}, false);
+    }
+  });
+
+  test("an absence is recorded, and withdrawing it leaves a tombstone", async ({ request }) => {
+    const token = await signIn(request, ACCOUNTS.crewScheduler);
+    // A day past the published roster, so recording it takes nobody off a
+    // flight: what is under test is the file, not the release.
+    const date = dayFromToday(6);
+    const { items } = await readJson<{ items: { id: string; employeeId: string }[] }>(
+      request,
+      "/api/crew",
+      token,
+      { rank: "cabin_crew" },
+    );
+    const person = items[0];
+    if (!person) throw new Error("The seed has no cabin crew.");
+    const path = `/api/crew/${person.id}/unavailability`;
+
+    const applied = await mutate(
+      request,
+      "POST",
+      path,
+      token,
+      { kind: "training", startsOn: date, endsOn: date, note: "Recorded-entries test" },
+      true,
+    );
+    const { id } = applied.unavailability as { id: string };
+    const file = entryPath("crew-unavailability", id);
+    let withdrawn = false;
+
+    try {
+      expect(existsSync(file), `${file} should exist`).toBe(true);
+      const entry = readEntry(file);
+      expect(entry.kind).toBe("crew_unavailability");
+      expect(entry.label).toBe(`${person.employeeId} training ${date} to ${date}`);
+      expect(entry.row?.crewMemberId).toBe(person.id);
+
+      await mutate(request, "DELETE", `${path}/${id}`, token, {}, true);
+      withdrawn = true;
+      const tombstone = readEntry(file);
+      expect(tombstone.deleted).toBe(true);
+      expect(tombstone.kind).toBe("crew_unavailability");
+    } finally {
+      rmSync(file, { force: true });
+      if (!withdrawn) await mutate(request, "DELETE", `${path}/${id}`, token, {}, false);
     }
   });
 

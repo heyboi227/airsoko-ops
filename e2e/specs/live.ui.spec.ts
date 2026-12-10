@@ -41,6 +41,11 @@ test.describe("Scenario E: live flight selection", () => {
       await expect(
         page.getByRole("complementary", { name: "Selected flight details" }),
       ).toBeVisible();
+      // The drawer reads the crew from the flight record itself. The fixture
+      // is a fresh sector, so the complement is there and nobody is on it.
+      const crew = page.getByTestId("live-crew");
+      await expect(crew).toContainText("Nobody rostered.");
+      await expect(crew.getByText(/^\d+ open$/)).toBeVisible();
       const longitude = await marker.getAttribute("data-longitude");
       await expect(marker).not.toHaveAttribute("data-longitude", longitude!);
       await expect(marker.locator("svg")).toHaveAttribute("style", /rotate\(/);
@@ -59,6 +64,10 @@ test.describe("Scenario E: live flight selection", () => {
       await expect(
         page.getByRole("heading", { name: fixture.number, exact: true }),
       ).toBeVisible();
+      // ...and the flight page shows the same empty seats.
+      await expect(page.getByTestId("flight-crew-panel")).toContainText(
+        "Open — no captain rostered",
+      );
       expect(errors).toEqual([]);
     } finally {
       await fixture.remove();

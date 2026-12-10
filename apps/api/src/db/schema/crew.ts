@@ -1,5 +1,7 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   date,
   index,
   pgTable,
@@ -9,10 +11,20 @@ import {
   varchar,
 } from "drizzle-orm/pg-core";
 import { instant, lifecycle } from "./common.ts";
-import { crewDutyStatusEnum, crewRankEnum } from "./enums.ts";
-import { aircraftTypes } from "./fleet.ts";
+import { crewRankEnum, crewUnavailabilityKindEnum } from "./enums.ts";
 import { airports } from "./network.ts";
 import { flightInstances } from "./scheduling.ts";
+
+/**
+ * Crew.
+ *
+ * What is stored here is what nothing else can tell you: who a person is,
+ * what they are rated and qualified for, when they cannot work, and which
+ * flights they are rostered on. What is *not* stored is anything the flights
+ * already decide -- a person's duty status, the duty period an assignment
+ * asks of them, the complement a flight needs. Those are derived in
+ * `packages/domain/src/crew.ts` every time they are read. See decision 40.
+ */
 
 export const crewMembers = pgTable(
   "crew_members",
@@ -28,8 +40,6 @@ export const crewMembers = pgTable(
     email: text("email").notNull(),
     phone: text("phone"),
     hiredOn: date("hired_on").notNull(),
-    /** Where this person is right now, for the assignment board. */
-    dutyStatus: crewDutyStatusEnum("duty_status").notNull().default("available"),
     /** ISO 639-1 codes. Cabin crew language cover is a real rostering constraint. */
     languages: varchar("languages", { length: 2 }).array().notNull().default([]),
     active: boolean("active").notNull().default(true),
@@ -39,15 +49,17 @@ export const crewMembers = pgTable(
     uniqueIndex("crew_members_employee_id_key").on(table.employeeId),
     index("crew_members_rank_idx").on(table.rank),
     index("crew_members_base_idx").on(table.baseAirportId),
-    index("crew_members_duty_status_idx").on(table.dutyStatus),
   ],
 );
 
 /**
- * Which airframes a pilot may command.
+ * Which airframes a pilot may fly, as the licence states it.
  *
- * Scenario D turns on this table: assigning a captain to a type they are not
- * rated on must be refused with a precise reason, not a generic error.
+ * Held against a rating code -- `aircraft_types.type_rating` -- rather than a
+ * type, because one rating covers several types: a pilot endorsed on the A320
+ * flies the A319 and the A320neo too. Scenario D turns on this table:
+ * rostering a captain onto an airframe they are not rated on is refused with
+ * the type and the rating held, not a generic error.
  */
 export const crewTypeRatings = pgTable(
   "crew_type_ratings",
@@ -56,22 +68,20 @@ export const crewTypeRatings = pgTable(
     crewMemberId: uuid("crew_member_id")
       .notNull()
       .references(() => crewMembers.id, { onDelete: "cascade" }),
-    aircraftTypeId: uuid("aircraft_type_id")
-      .notNull()
-      .references(() => aircraftTypes.id, { onDelete: "cascade" }),
+    typeRating: varchar("type_rating", { length: 8 }).notNull(),
     issuedOn: date("issued_on").notNull(),
     /** Ratings lapse. A rating that expired yesterday is not a rating. */
     expiresOn: date("expires_on").notNull(),
     ...lifecycle,
   },
   (table) => [
-    uniqueIndex("crew_type_ratings_key").on(table.crewMemberId, table.aircraftTypeId),
+    uniqueIndex("crew_type_ratings_key").on(table.crewMemberId, table.typeRating),
     index("crew_type_ratings_crew_idx").on(table.crewMemberId),
-    index("crew_type_ratings_type_idx").on(table.aircraftTypeId),
+    index("crew_type_ratings_rating_idx").on(table.typeRating),
   ],
 );
 
-/** Non-type qualifications: dangerous goods, CRM, medical, line check. */
+/** Non-type qualifications: medical, proficiency check, safety training, first aid. */
 export const crewQualifications = pgTable(
   "crew_qualifications",
   {
@@ -92,11 +102,41 @@ export const crewQualifications = pgTable(
 );
 
 /**
+ * A stretch of days someone cannot be rostered: leave, sickness, training.
+ *
+ * Stored twice over, deliberately. The local dates are what was entered and
+ * what a person reads -- "on leave 10 to 14 December" -- and the instants are
+ * the same period at the base's midnights, which is what an overlap with a
+ * duty period is measured against. The base's zone turns one into the other
+ * when the period is recorded; nothing changes either afterwards.
+ */
+export const crewUnavailability = pgTable(
+  "crew_unavailability",
+  {
+    id: uuid("id").primaryKey(),
+    crewMemberId: uuid("crew_member_id")
+      .notNull()
+      .references(() => crewMembers.id, { onDelete: "cascade" }),
+    kind: crewUnavailabilityKindEnum("kind").notNull(),
+    startsOn: date("starts_on").notNull(),
+    endsOn: date("ends_on").notNull(),
+    startsAt: instant("starts_at").notNull(),
+    endsAt: instant("ends_at").notNull(),
+    note: text("note"),
+    ...lifecycle,
+  },
+  (table) => [
+    index("crew_unavailability_crew_idx").on(table.crewMemberId, table.startsAt, table.endsAt),
+    check("crew_unavailability_order_check", sql`${table.endsOn} >= ${table.startsOn}`),
+  ],
+);
+
+/**
  * One person, one position, one flight.
  *
- * Report and release bracket the duty period rather than the flight: duty
- * starts before the doors and ends after them, which is what the overlap and
- * duty-limit rules actually measure.
+ * The duty this asks of them -- report before departure, release after
+ * arrival -- is not a column. It follows the flight's own times, so a delay
+ * lengthens it without anything here changing. See decision 40.
  */
 export const crewAssignments = pgTable(
   "crew_assignments",
@@ -110,8 +150,6 @@ export const crewAssignments = pgTable(
       .references(() => crewMembers.id, { onDelete: "cascade" }),
     /** The position filled, which need not equal the person's substantive rank. */
     position: crewRankEnum("position").notNull(),
-    reportAt: instant("report_at").notNull(),
-    releaseAt: instant("release_at").notNull(),
     notes: text("notes"),
     ...lifecycle,
   },
@@ -119,11 +157,5 @@ export const crewAssignments = pgTable(
     uniqueIndex("crew_assignments_key").on(table.flightInstanceId, table.crewMemberId),
     index("crew_assignments_flight_idx").on(table.flightInstanceId),
     index("crew_assignments_crew_idx").on(table.crewMemberId),
-    // The overlap query: this person's duty periods around a given window.
-    index("crew_assignments_duty_window_idx").on(
-      table.crewMemberId,
-      table.reportAt,
-      table.releaseAt,
-    ),
   ],
 );

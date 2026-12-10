@@ -87,11 +87,13 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run db:migrate
       - run: npm run db:seed
-      # `production-build.api.spec.ts` boots this artifact and asks it whether
-      # it can still open the files it reads. The `build` job proves esbuild
-      # exits zero; only running the bundle proves it resolves its own paths,
-      # and every other spec drives the dev server from `src/`.
-      - run: npm run build --workspace @airsoko/api
+      # Every other spec drives the dev servers, so the two `production-build`
+      # specs run what ships. `production-build.api.spec.ts` boots the API
+      # bundle and asks whether it can still open the files it reads;
+      # `production-build.ui.spec.ts` opens /live from the web build and asks
+      # whether MapLibre's worker came with it. The `build` job proves both
+      # builds exit zero; only running them proves the artifacts work.
+      - run: npm run build
       - run: npm run test:e2e
       # The html reporter writes `playwright-report/` next to the nearest
       # package.json above its config, which here is `e2e/package.json` -- the

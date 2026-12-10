@@ -5,6 +5,7 @@ export * from "./errors.ts";
 export * from "./rules.ts";
 export * from "./airport.ts";
 export * from "./fleet.ts";
+export * from "./crew.ts";
 export * from "./flight.ts";
 export * from "./telemetry.ts";
 export * from "./route.ts";

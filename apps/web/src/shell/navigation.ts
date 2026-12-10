@@ -53,9 +53,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
     path: "/crew",
     label: "Crew",
     permission: "crew:read",
-    arrivesInPhase: 5,
-    summary:
-      "Profiles, ranks, type ratings and availability, plus the assignment board and the qualification, overlap and duty checks.",
+    arrivesInPhase: null,
+    summary: "",
   },
   {
     path: "/bookings",

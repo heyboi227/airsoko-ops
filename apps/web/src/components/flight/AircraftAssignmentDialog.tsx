@@ -30,12 +30,11 @@ import {
   type AircraftServiceability,
   type FlightDetail,
   type MutationPreview,
-  type RuleFinding,
 } from "@airsoko/contracts";
 import { ApiRequestError, apiRequest } from "../../api/client.ts";
 import { useMutationFlow } from "../../api/useMutationFlow.ts";
 import { MutationConfirmDialog } from "../MutationConfirmDialog.tsx";
-import { BlockIcon, CheckCircleIcon, WarningAmberIcon } from "../icons.tsx";
+import { VerdictCell, assess, type Assessment, type Verdict } from "../RuleVerdict.tsx";
 
 /**
  * Scenario A, as an operator performs it.
@@ -108,91 +107,9 @@ interface CandidatesResponse {
   returnLeg: ReturnLeg | null;
 }
 
-type Verdict = "clear" | "warnings" | "blocked";
-
-interface Assessment {
-  verdict: Verdict;
-  blocking: RuleFinding[];
-  warnings: RuleFinding[];
-}
-
 interface AssessedRow {
   item: CandidateRow;
   assessment: Assessment;
-}
-
-/** The preview, read the way the confirmation reads it. */
-function assess(preview: MutationPreview): Assessment {
-  const blocking = preview.findings.filter((finding) => finding.severity === "blocking");
-  const warnings = preview.findings.filter((finding) => finding.severity === "warning");
-  const verdict: Verdict =
-    blocking.length > 0 ? "blocked" : warnings.length > 0 ? "warnings" : "clear";
-  return { verdict, blocking, warnings };
-}
-
-/** Findings named on the row before the rest are folded into a count. */
-const NAMED_FINDINGS = 3;
-
-function VerdictCell({ assessment }: { assessment: Assessment }) {
-  const { verdict, blocking, warnings } = assessment;
-  // Conflicts first: they are why the tail is off the table, and the warnings
-  // would only matter once they were gone.
-  //
-  // One line per distinct title. A refusal about the aeroplane itself -- out of
-  // service, out of range -- is raised against each leg of a turn and names the
-  // leg in its detail, which the row has no room for: two rows reading "YU-APE
-  // is stored" would say nothing the first did not. The detail of each is still
-  // in the confirmation, where there is room to tell them apart.
-  const named = [...blocking, ...warnings].filter(
-    (finding, index, all) => all.findIndex((other) => other.title === finding.title) === index,
-  );
-
-  return (
-    <Stack spacing={0.5} sx={{ alignItems: "flex-start" }}>
-      {verdict === "blocked" ? (
-        <Chip
-          size="small"
-          color="error"
-          icon={<BlockIcon />}
-          label={`${blocking.length} ${blocking.length === 1 ? "conflict" : "conflicts"}`}
-        />
-      ) : verdict === "warnings" ? (
-        <Chip
-          size="small"
-          color="warning"
-          icon={<WarningAmberIcon />}
-          label={`${warnings.length} ${warnings.length === 1 ? "warning" : "warnings"}`}
-        />
-      ) : (
-        <Chip
-          size="small"
-          color="success"
-          variant="outlined"
-          icon={<CheckCircleIcon />}
-          label="Clear"
-        />
-      )}
-      {named.slice(0, NAMED_FINDINGS).map((finding, index) => (
-        <Tooltip key={`${finding.code}-${index}`} title={finding.detail} placement="top-start">
-          <Typography
-            variant="caption"
-            sx={{
-              color: finding.severity === "blocking" ? "error.main" : "warning.main",
-              cursor: "help",
-              lineHeight: 1.3,
-            }}
-          >
-            {finding.title}
-          </Typography>
-        </Tooltip>
-      ))}
-      {named.length > NAMED_FINDINGS ? (
-        <Typography variant="caption" sx={{ color: "text.secondary" }}>
-          and {named.length - NAMED_FINDINGS} more
-        </Typography>
-      ) : null}
-    </Stack>
-  );
 }
 
 export function AircraftAssignmentDialog({
@@ -485,7 +402,8 @@ export function AircraftAssignmentDialog({
 
           <Alert severity="info" variant="outlined" sx={{ mt: 2 }}>
             Every airframe has been checked against this sector as the operation stands —
-            availability, overlapping sectors, turnaround, repositioning, range and capacity
+            availability, overlapping sectors, turnaround, repositioning, range, capacity and
+            whether the crew rostered on it are rated to fly it
             {carrying ? ` — and against ${returnLeg.flightNumber} on the same terms` : ""}.
             Review runs the same checks again at the moment of assignment, and nothing is
             written until the result is confirmed.

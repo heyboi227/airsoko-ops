@@ -14,7 +14,8 @@ import { test } from "@playwright/test";
  * Scenario A and Scenario C left this file in Phase 3. They are now executable
  * specifications in `flights.api.spec.ts` and `schedules.api.spec.ts`, and
  * their UI halves in `flights.ui.spec.ts`. Scenario E left in Phase 4 and is
- * exercised by `live.api.spec.ts` and `live.ui.spec.ts`.
+ * exercised by `live.api.spec.ts` and `live.ui.spec.ts`. Scenario D left in
+ * Phase 5 for `crew.api.spec.ts` and `crew.ui.spec.ts`.
  */
 
 test.describe("Scenario B: flight cancellation (Phase 7)", () => {
@@ -28,21 +29,6 @@ test.describe("Scenario B: flight cancellation (Phase 7)", () => {
     // After applying: the flight leaves active-map tracking, its bookings are
     // marked disrupted, its crew assignments are released, an alert exists,
     // analytics no longer count it as operating, and an audit entry records it.
-  });
-});
-
-test.describe("Scenario D: crew incompatibility (Phase 5)", () => {
-  test.fixme("a pilot without the type rating is refused with a precise reason", async () => {
-    // POST /api/flights/:id/crew must return 422 RULE_VIOLATION with
-    // CREW_MISSING_TYPE_RATING, naming the aircraft type and the rating held.
-  });
-
-  test.fixme("an overlapping duty is refused and names the conflicting flight", async () => {
-    // CREW_OVERLAPPING_DUTY, with the other flight in `related`.
-  });
-
-  test.fixme("nothing invalid is persisted after a refusal", async () => {
-    // GET /api/flights/:id/crew must be unchanged after each refusal above.
   });
 });
 

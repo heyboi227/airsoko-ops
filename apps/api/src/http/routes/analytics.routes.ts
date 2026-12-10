@@ -5,6 +5,7 @@ import { DEFAULT_POLICY, formatLocalDate, partsInZone } from "@airsoko/domain";
 import { db } from "../../db/client.ts";
 import { airports, flightInstances, routes } from "../../db/schema/index.ts";
 import { loadFleet } from "../../fleet/state.ts";
+import { loadCrewSummary } from "../../crew/summary.ts";
 import { requireAuth, requirePermission } from "../auth.ts";
 import { ApiProblem } from "../errors.ts";
 
@@ -240,12 +241,7 @@ analyticsRouter.get(
         summary:
           "Expected and checked-in passengers, seats sold and load factor by cabin arrive with bookings.",
       },
-      crew: {
-        available: false,
-        arrivesInPhase: 5,
-        summary:
-          "Crew on duty, assigned, unavailable and approaching duty limits arrive with crew rostering.",
-      },
+      crew: await loadCrewSummary(date, now),
     };
 
     res.json(payload);

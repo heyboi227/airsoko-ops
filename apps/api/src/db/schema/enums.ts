@@ -7,8 +7,8 @@ import {
   AMENITY_SCOPES,
   BOOKING_STATUSES,
   CABIN_CLASSES,
-  CREW_DUTY_STATUSES,
   CREW_RANKS,
+  CREW_UNAVAILABILITY_KINDS,
   DELAY_REASONS,
   FLIGHT_PHASES,
   FLIGHT_STATUSES,
@@ -59,7 +59,10 @@ export const flightTypeEnum = pgEnum("flight_type", FLIGHT_TYPES);
 export const delayReasonEnum = pgEnum("delay_reason", DELAY_REASONS);
 
 export const crewRankEnum = pgEnum("crew_rank", CREW_RANKS);
-export const crewDutyStatusEnum = pgEnum("crew_duty_status", CREW_DUTY_STATUSES);
+export const crewUnavailabilityKindEnum = pgEnum(
+  "crew_unavailability_kind",
+  CREW_UNAVAILABILITY_KINDS,
+);
 
 export const bookingStatusEnum = pgEnum("booking_status", BOOKING_STATUSES);
 export const paymentStatusEnum = pgEnum("payment_status", PAYMENT_STATUSES);

@@ -16,6 +16,9 @@ import {
   amenities,
   amenityAssignments,
   countries,
+  crewAssignments,
+  crewMembers,
+  crewUnavailability,
   flightInstances,
   flightStatusEvents,
   recurringSchedules,
@@ -62,6 +65,10 @@ export const RECORDED_KINDS = [
   "schedule",
   "flight",
   "amenity_assignment",
+  // Crew members are seeded reference data; what the console writes is
+  // when they cannot work, and which flights they are on.
+  "crew_unavailability",
+  "crew_assignment",
 ] as const;
 export type RecordedKind = (typeof RECORDED_KINDS)[number];
 
@@ -74,6 +81,8 @@ const DIRECTORY_FOR_KIND: Readonly<Record<RecordedKind, string>> = {
   schedule: "schedules",
   flight: "flights",
   amenity_assignment: "amenity-assignments",
+  crew_unavailability: "crew-unavailability",
+  crew_assignment: "crew-assignments",
 };
 
 /**
@@ -96,6 +105,8 @@ export const KIND_FOR_TABLE: Readonly<
   flight_instances: { kind: "flight" },
   flight_status_events: { kind: "flight", parentKey: "flight_instance_id" },
   amenity_assignments: { kind: "amenity_assignment" },
+  crew_unavailability: { kind: "crew_unavailability" },
+  crew_assignments: { kind: "crew_assignment" },
 };
 
 type Row = Record<string, unknown>;
@@ -415,6 +426,77 @@ const amenityAssignment: KindOps = {
     `${raw.included ? "offered" : "withheld"} at ${text(raw.scope).replace(/_/g, " ")} level`,
 };
 
+const crewAbsence: KindOps = {
+  load: async (executor, key) => {
+    const [found] = await executor
+      .select({ row: crewUnavailability, employeeId: crewMembers.employeeId })
+      .from(crewUnavailability)
+      .innerJoin(crewMembers, eq(crewMembers.id, crewUnavailability.crewMemberId))
+      .where(eq(crewUnavailability.id, key))
+      .limit(1);
+    if (!found) return null;
+    return {
+      kind: "crew_unavailability",
+      label: `${found.employeeId} ${found.row.kind} ${found.row.startsOn} to ${found.row.endsOn}`,
+      row: found.row,
+    };
+  },
+  upsert: (executor, entry) =>
+    upsertById(
+      executor,
+      crewUnavailability,
+      entry.row as InferInsertModel<typeof crewUnavailability>,
+    ),
+  remove: async (executor, key) => {
+    await executor.delete(crewUnavailability).where(eq(crewUnavailability.id, key));
+  },
+  labelOf: (raw) => `${text(raw.kind)} ${text(raw.starts_on)} to ${text(raw.ends_on)}`,
+};
+
+const crewAssignment: KindOps = {
+  load: async (executor, key) => {
+    const [found] = await executor
+      .select({
+        row: crewAssignments,
+        employeeId: crewMembers.employeeId,
+        flightNumber: flightInstances.flightNumber,
+        serviceDate: flightInstances.serviceDate,
+      })
+      .from(crewAssignments)
+      .innerJoin(crewMembers, eq(crewMembers.id, crewAssignments.crewMemberId))
+      .innerJoin(flightInstances, eq(flightInstances.id, crewAssignments.flightInstanceId))
+      .where(eq(crewAssignments.id, key))
+      .limit(1);
+    if (!found) return null;
+    return {
+      kind: "crew_assignment",
+      label: `${found.employeeId} as ${found.row.position.replace(/_/g, " ")} on ${found.flightNumber} ${found.serviceDate}`,
+      row: found.row,
+    };
+  },
+  upsert: async (executor, entry) => {
+    const row = entry.row as InferInsertModel<typeof crewAssignments>;
+    // One person, one flight. The seed may have rostered the same person onto
+    // the same flight under its own id since this entry was recorded; the
+    // recorded assignment takes the pair over rather than colliding with it.
+    await executor
+      .delete(crewAssignments)
+      .where(
+        and(
+          eq(crewAssignments.flightInstanceId, row.flightInstanceId),
+          eq(crewAssignments.crewMemberId, row.crewMemberId),
+          ne(crewAssignments.id, row.id),
+        ),
+      );
+    await upsertById(executor, crewAssignments, row);
+  },
+  remove: async (executor, key) => {
+    await executor.delete(crewAssignments).where(eq(crewAssignments.id, key));
+  },
+  labelOf: (raw) =>
+    `${text(raw.position).replace(/_/g, " ")} on ${text(raw.flight_instance_id)}`,
+};
+
 export const KIND_OPS: Readonly<Record<RecordedKind, KindOps>> = {
   country,
   airport,
@@ -424,6 +506,8 @@ export const KIND_OPS: Readonly<Record<RecordedKind, KindOps>> = {
   schedule,
   flight,
   amenity_assignment: amenityAssignment,
+  crew_unavailability: crewAbsence,
+  crew_assignment: crewAssignment,
 };
 
 // --- The files --------------------------------------------------------------

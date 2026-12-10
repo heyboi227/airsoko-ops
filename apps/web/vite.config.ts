@@ -33,6 +33,65 @@ function chunkBudget(): Plugin {
   };
 }
 
+// The live map needs MapLibre's worker shipped beside the chunks and its
+// address compiled into them; LiveMap.tsx arranges both. The dev server needs
+// neither, so a build without them looks fine until /live is opened from it,
+// where the map has nothing on it (decision 48). That is an error, not advice.
+const MAPLIBRE_WORKER = /^assets\/maplibre-gl-worker-[\w-]+\.mjs$/;
+
+function maplibreWorker(): Plugin {
+  return {
+    name: "airsoko:maplibre-worker",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      const outputs = Object.values(bundle);
+      const worker = outputs.find(
+        (output) => output.type === "asset" && MAPLIBRE_WORKER.test(output.fileName),
+      );
+      if (!worker)
+        this.error(
+          "MapLibre's worker is not in the build, so /live would draw nothing. " +
+            "LiveMap.tsx must import maplibre-gl/dist/maplibre-gl-worker.mjs?url " +
+            "and pass it to setWorkerUrl().",
+        );
+      const used = outputs.some(
+        (output) => output.type === "chunk" && output.code.includes(worker.fileName),
+      );
+      if (!used)
+        this.error(
+          `${worker.fileName} is in the build but no chunk refers to it, so MapLibre ` +
+            "would look for its worker somewhere else. Is setWorkerUrl() still called?",
+        );
+    },
+  };
+}
+
+// One .env serves the API and this app (`envDir`, below), and Vite takes a
+// NODE_ENV=development in it as a request for a development build: React's
+// development runtime, and the path of every component's source file on the
+// machine that built it, shipped to every browser. .env.example no longer sets
+// it; this stops a .env copied from an older one, or NODE_ENV in the shell,
+// from quietly building anything but production (decision 49).
+function productionBuild(): Plugin {
+  let isProduction = true;
+  return {
+    name: "airsoko:production-build",
+    apply: "build",
+    configResolved(config) {
+      isProduction = config.isProduction;
+    },
+    buildStart() {
+      if (!isProduction)
+        this.error(
+          `NODE_ENV is ${JSON.stringify(process.env.NODE_ENV)}, so this would be a ` +
+            "development build. Delete the NODE_ENV line from the repository's .env " +
+            "(copies of .env.example made before decision 49 have one, and the API " +
+            "runs as development without it), or unset NODE_ENV in the shell.",
+        );
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   // An empty prefix loads unprefixed values as well, so WEB_PORT is visible
   // to this config. Only VITE_-prefixed values are ever handed to the client.
@@ -40,7 +99,7 @@ export default defineConfig(({ mode }) => {
   const port = Number.parseInt(env.WEB_PORT ?? "", 10) || 5273;
 
   return {
-    plugins: [react(), chunkBudget()],
+    plugins: [react(), productionBuild(), chunkBudget(), maplibreWorker()],
     envDir,
     resolve: {
       alias: [
@@ -115,6 +174,15 @@ export default defineConfig(({ mode }) => {
                 name: "mui",
                 test: /[\\/]node_modules[\\/]@mui[\\/]material[\\/]/,
                 priority: 20,
+              },
+              {
+                // The data layer every page reads through: the contracts' schema
+                // library, the query cache and the router. It changes far less
+                // often than the pages do, so a release of the app leaves it in
+                // the browser's cache (decision 38).
+                name: "data",
+                test: /[\\/]node_modules[\\/](zod|@tanstack|react-router|react-router-dom)[\\/]/,
+                priority: 15,
               },
             ],
           },

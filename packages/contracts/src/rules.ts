@@ -77,13 +77,20 @@ export const RULE_CODES = [
   "ROUTE_BEYOND_FLEET_RANGE",
 
   // --- Crew ----------------------------------------------------------------
+  // Where a crew member will be is two warnings, not one: starting a duty
+  // away from home and being left somewhere by the previous sector are
+  // different things to accept, and one code would let one tick accept both.
   "CREW_POSITION_UNFILLED",
+  "CREW_POSITION_NOT_OPEN",
+  "CREW_RANK_INELIGIBLE",
   "CREW_OVERLAPPING_DUTY",
   "CREW_MISSING_TYPE_RATING",
+  "CREW_QUALIFICATION_EXPIRED",
   "CREW_UNAVAILABLE",
   "CREW_DUTY_LIMIT_EXCEEDED",
   "CREW_COMPLEMENT_INSUFFICIENT",
   "CREW_BASE_MISMATCH",
+  "CREW_POSITIONING_REQUIRED",
 
   // --- Schedule ------------------------------------------------------------
   "SCHEDULE_INVALID_TIME_ORDER",
@@ -153,6 +160,7 @@ export const CONSEQUENCE_KINDS = [
   "seat_assignments_cleared",
   "crew_released",
   "crew_assigned",
+  "crew_availability_changed",
   "aircraft_released",
   "aircraft_assigned",
   "alerts_raised",

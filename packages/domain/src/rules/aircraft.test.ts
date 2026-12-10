@@ -22,6 +22,8 @@ function narrowBody(overrides: Partial<CandidateAircraft> = {}): CandidateAircra
     registration: "YU-APE",
     serviceability: "in_service",
     typeCode: "A320",
+    typeRating: "A320",
+    bodyType: "narrow_body",
     rangeNm: 3300,
     minimumTurnaroundMinutes: 35,
     seatCapacity: 148,

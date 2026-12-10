@@ -29,6 +29,7 @@ import { grouped } from "../format.ts";
 import { DelayChip, FlightStatusChip } from "../components/flight/FlightChips.tsx";
 import { AircraftAssignmentDialog } from "../components/flight/AircraftAssignmentDialog.tsx";
 import { FlightAmenitiesPanel } from "../components/flight/FlightAmenitiesPanel.tsx";
+import { FlightCrewPanel } from "../components/crew/FlightCrewPanel.tsx";
 import {
   DelayDialog,
   DeleteFlightDialog,
@@ -48,9 +49,11 @@ import { CheckCircleIcon, RadioButtonUncheckedIcon } from "../components/icons.t
  * action on it goes through the same preview-and-acknowledge flow: nothing
  * here writes without first saying what it would do.
  *
- * Two sections are deliberately honest rather than convincing. Crew arrives in
- * Phase 5 and inventory in Phase 6; both say so, with the shape of what will
- * fill them, instead of rendering an empty table that looks like a bug.
+ * The crew panel reads the same flight record the rest of the page does: the
+ * complement follows the airframe above it, and changing the aircraft is
+ * checked against the crew already rostered. Inventory arrives in Phase 6 and
+ * says so, with the shape of what will fill it, instead of rendering an empty
+ * table that looks like a bug.
  */
 
 interface FlightDetailResponse {
@@ -568,27 +571,40 @@ export function FlightDetailPage() {
 
             <FlightAmenitiesPanel flight={flight} onChanged={refresh} />
 
+            {/* --- Crew --------------------------------------------------- */}
+            {can("crew:read") ? (
+              <FlightCrewPanel
+                flight={{
+                  id: flight.id,
+                  flightNumber: flight.flightNumber,
+                  originIata: flight.origin.iataCode,
+                  destinationIata: flight.destination.iataCode,
+                }}
+              />
+            ) : (
+              <Paper variant="outlined" sx={{ p: 2 }}>
+                <Typography variant="subtitle2" gutterBottom>
+                  Crew
+                </Typography>
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Your role does not include crew:read. The roster names people, so it is shown
+                  only to the roles that work with it.
+                </Typography>
+              </Paper>
+            )}
+
             {/* --- Still to come ----------------------------------------- */}
             <Paper variant="outlined" sx={{ p: 2 }}>
               <Typography variant="subtitle2" gutterBottom>
-                Crew and passengers
+                Passengers
               </Typography>
-              <Stack spacing={1.5}>
-                <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
-                  <Chip label="Phase 5" size="small" variant="outlined" sx={{ flex: "none" }} />
-                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                    The required and assigned complement for this airframe, with the
-                    qualification, overlap and duty checks.
-                  </Typography>
-                </Stack>
-                <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
-                  <Chip label="Phase 6" size="small" variant="outlined" sx={{ flex: "none" }} />
-                  <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                    Seats sold against the {flight.inventory.seatCapacity} installed, by cabin.
-                    The capacity rules already read this figure on every aircraft change; today
-                    it is zero because nothing can yet sell a seat.
-                  </Typography>
-                </Stack>
+              <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
+                <Chip label="Phase 6" size="small" variant="outlined" sx={{ flex: "none" }} />
+                <Typography variant="body2" sx={{ color: "text.secondary" }}>
+                  Seats sold against the {flight.inventory.seatCapacity} installed, by cabin.
+                  The capacity rules already read this figure on every aircraft change; today it
+                  is zero because nothing can yet sell a seat.
+                </Typography>
               </Stack>
             </Paper>
           </Stack>

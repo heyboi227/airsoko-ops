@@ -7,6 +7,7 @@ import { AppShell } from "./shell/AppShell.tsx";
 import { LoginPage } from "./pages/LoginPage.tsx";
 import { AirportsPage } from "./pages/AirportsPage.tsx";
 import { AmenitiesPage } from "./pages/AmenitiesPage.tsx";
+import { CrewPage } from "./pages/CrewPage.tsx";
 import { FleetPage } from "./pages/FleetPage.tsx";
 import { FlightsPage } from "./pages/FlightsPage.tsx";
 import { FlightDetailPage } from "./pages/FlightDetailPage.tsx";
@@ -101,6 +102,7 @@ export function App() {
             <Route path="/flights/:id" element={<FlightDetailPage />} />
             <Route path="/flights" element={<FlightsPage />} />
             <Route path="/amenities" element={<AmenitiesPage />} />
+            <Route path="/crew" element={<CrewPage />} />
             {/* Everything still to be built gets an honest placeholder; a section
                 with no phase left to arrive in has a route above. */}
             {NAV_ITEMS.filter((item) => item.arrivesInPhase !== null).map((item) => (

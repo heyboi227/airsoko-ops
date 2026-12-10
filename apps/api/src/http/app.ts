@@ -12,6 +12,8 @@ import { airportsRouter } from "./routes/airports.routes.ts";
 import { amenitiesRouter } from "./routes/amenities.routes.ts";
 import { analyticsRouter } from "./routes/analytics.routes.ts";
 import { auditRouter } from "./routes/audit.routes.ts";
+import { crewRouter } from "./routes/crew.routes.ts";
+import { flightCrewRouter } from "./routes/flight-crew.routes.ts";
 import { fleetRouter } from "./routes/fleet.routes.ts";
 import { flightsRouter } from "./routes/flights.routes.ts";
 import { schedulesRouter } from "./routes/schedules.routes.ts";
@@ -65,6 +67,8 @@ export function createApp(): Express {
   app.use("/api/analytics", analyticsRouter);
   app.use("/api/aircraft", fleetRouter);
   app.use("/api/flights", flightsRouter);
+  app.use("/api/flights", flightCrewRouter);
+  app.use("/api/crew", crewRouter);
   app.use("/api/schedules", schedulesRouter);
   app.use("/api/routes", networkRouter);
   app.use("/api/audit", auditRouter);

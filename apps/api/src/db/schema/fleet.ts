@@ -40,6 +40,13 @@ export const aircraftTypes = pgTable(
     model: text("model").notNull(),
     variant: text("variant"),
     bodyType: aircraftBodyTypeEnum("body_type").notNull(),
+    /**
+     * The licence endorsement a pilot needs to fly this type. Not the type
+     * itself: the A319, A320 and A320neo are three types and one rating,
+     * which is most of why a fleet like this one is all-Airbus. Crew ratings
+     * are held against this code. See decision 39.
+     */
+    typeRating: varchar("type_rating", { length: 8 }).notNull(),
     engineModel: text("engine_model").notNull(),
     /** Published maximum range. The planning limit is a fraction of this -- see policy.ts. */
     rangeNm: integer("range_nm").notNull(),
@@ -49,7 +56,10 @@ export const aircraftTypes = pgTable(
     minimumTurnaroundMinutes: integer("minimum_turnaround_minutes").notNull(),
     ...lifecycle,
   },
-  (table) => [uniqueIndex("aircraft_types_icao_type_code_key").on(table.icaoTypeCode)],
+  (table) => [
+    uniqueIndex("aircraft_types_icao_type_code_key").on(table.icaoTypeCode),
+    index("aircraft_types_type_rating_idx").on(table.typeRating),
+  ],
 );
 
 export const aircraft = pgTable(

@@ -283,6 +283,9 @@ Both are in `apps/web/vite.config.ts` and both are load-bearing:
    string aliases are prefix matches and would rewrite
    `maplibre-gl/dist/maplibre-gl.css` into a path inside the `.mjs` file.
 
+Both were found under the dev server, which is how a third went unnoticed until Phase 5: a
+production build has to ship the worker itself and tell MapLibre where it is (decision 48).
+
 ### A diagnostic note worth keeping
 
 Most of the spike was spent chasing a map that rendered nothing, and two of the three
@@ -982,3 +985,342 @@ raise.
 **The other pages stay where they are.** They share MUI and the app's own components; loading
 each on demand would put a wait in front of every first visit to save about 100 kB of page
 code.
+
+**Phase 5 added a fourth vendor group.** By the end of Phase 5 `index` had grown from 444 kB
+to 510 kB, past the budget; about 45 kB of the growth was the crew screens. The largest single
+thing in the chunk was zod, at 90 kB. The answer taken was the one this decision already gives for vendor
+code: zod, TanStack Query and React Router -- the data layer every page reads through, and code
+that changes far less often than the pages -- now ship as a `data` chunk of 167 kB, and `index`
+is 343 kB. The total a first visit downloads is unchanged at 1,505 kB; what changed is that a
+release of the app no longer invalidates the data layer in the browser's cache. Loading the crew
+page on demand was the other way under the budget, and it was not taken: the page brings no
+library of its own, which is this decision's test for a page that waits.
+
+**Every size above was measured on a development build** (decision 49): until December the shared
+`.env` made every web build one. Built for production, React is 218 kB, MUI's components 328 kB,
+its styling layer 102 kB, `data` 166 kB and `index` 230 kB, and the dashboard's chunk 311 kB. A
+first visit downloads 1,044 kB, 307 kB gzipped, and every chunk but MapLibre's is inside the
+budget with room. `index` and `data` together would now come to 396 kB, so the budget no longer
+needs them apart; the split stays for the caching reason given above.
+
+---
+
+## 39. A type rating is a licence endorsement, not an aircraft type
+
+**Decided.** Each aircraft type names the rating that flies it (`aircraft_types.type_rating`),
+and a pilot's ratings are held against that code (`crew_type_ratings.type_rating`), not
+against an aircraft type. The A319, A320, A320neo, A321 and A321neo are flown on the A320
+rating; the ATR 72-500 and -600 on the ATR72; the A330-200 and -300 on the A330. A type an
+operator adds is its own rating until someone says otherwise.
+
+The Phase 0 tables keyed a rating to an aircraft type, which would have made a pilot rated on
+the A320 a stranger to the A319 parked beside it -- and every assignment across the family a
+false refusal, or a rating row per type that someone would forget to add. A rating is what a
+licence says, and the licence says "A320".
+
+**The rule reads the airframe, on the day.** `CREW_MISSING_TYPE_RATING` compares the rating of
+the aircraft on the sector with the ratings the pilot holds on the service date, so a rating
+that lapses after the roster is published refuses every sector flown after it lapses, and says
+when it lapsed. Only the flight deck is type-rated here. Cabin crew are qualified by their recurrent
+checks, and the checks the policy requires on the day (`qualifications.required` in
+`policy.ts`: medical, proficiency check and safety procedures for pilots; medical, safety
+procedures and first aid for the cabin) block when lapsed or missing. Crew resource management
+and dangerous goods are held and shown, and keep nobody off a flight.
+
+**A swap is judged the same way** (decision 44), which is how a pilot on the A320 rating keeps
+flying when an A319 replaces an A320 and is refused when an A330 does.
+
+---
+
+## 40. What the flights already decide is derived, not stored
+
+**Decided.** Three things a crew system usually stores are computed every time they are read:
+a person's duty status, the duty period an assignment asks of them, and the complement a
+flight needs. Migration `0008` drops `crew_members.duty_status` and
+`crew_assignments.report_at` / `release_at`, which the Phase 0 schema had drawn before anything
+read them.
+
+Each was a second copy of a fact the flights already state, and each would have been wrong by
+the first delay of the day. The stored report and release times were the dangerous one: the
+overlap rule reading them would have let a delayed crew be rostered onto a second sector the
+delay had run into.
+
+**A sector's duty** runs from report to release. Report is measured from the timetable --
+crew report to the published time, and a delay keeps them on duty longer rather than letting
+them come in later -- or from the expected departure if that is earlier; release follows the
+expected arrival. Both offsets are policy (sixty minutes before, thirty after).
+
+**A duty period** is the sectors between one rest and the next. A break shorter than the
+minimum rest (eleven hours) does not end it: the sectors either side are one duty, measured as
+one against the limit -- thirteen hours, or sixteen when a sector in it carries a relief pilot
+so the flight deck can rest in turn. Within an hour of the limit a duty is shown as near it.
+
+**Status** -- available, on duty, resting, on leave, sick, in training, unavailable -- is read
+off the same facts at a moment: an absence that covers it wins over the roster, then a duty in
+progress, then the rest after one. The crew room shows it now; the candidate picker shows it
+at the sector's report time, which is the moment it is choosing for.
+
+**The complement** follows the airframe (decision 42).
+
+These are demonstration thresholds, like every other number in `policy.ts`: not EASA flight
+time limitations or any other scheme, and nothing here checks legal compliance.
+
+---
+
+## 41. An absence is a period, and recording one takes the person off what it covers
+
+**Decided.** Leave, sickness, training and other unavailability are rows of
+`crew_unavailability`: a kind, a first and last day inclusive in the person's base calendar,
+and an optional note. "On leave" is a fact about some days, not about the person, so it was
+never a column on `crew_members`.
+
+**Recording one releases every sector it covers that has not yet flown.** An assignment the
+rules would now refuse is not left standing to be noticed later: the preview names the sectors
+(`CREW_UNAVAILABLE`, a warning to acknowledge), and applying it takes the person off each, with
+an audit entry per release and a critical alert per seat it leaves open. The scheduler sees what
+the absence costs before agreeing to it, which makes the release a decision they made rather
+than one made for them. Sectors already flown are not touched: who operated them is the record.
+
+**Withdrawing one frees the days and puts nobody back.** The seats may have been filled since,
+and rebuilding a roster is a scheduler's decision, not a side effect.
+
+**One wording for an open seat.** A seat left open by a release and one left open by an absence
+raise the same alert (`openPositionAlert`), titled by the seat rather than the cause, so the feed
+reads the same either way and the cause is in the detail. The alert stays open until someone
+closes it; filling the seat does not resolve it by itself, because alert handling is Phase 7's.
+
+**Who may.** Recording and withdrawing absences needs `crew:write`, which only the crew
+scheduler holds. The operations controller can move people between flights on the day
+(`flight:assign_crew`) but does not keep the crew office's record of who is away.
+
+---
+
+## 42. A position is a rank, and the airframe decides the positions
+
+**Decided.** Positions use the rank vocabulary: captain, first officer and relief pilot on the
+flight deck; purser, senior cabin crew and cabin crew in the cabin. Someone may fly down a rank
+within their section -- a captain in the right-hand seat, a purser working the cabin -- and
+never across sections or up a rank (`canFillPosition`; `CREW_RANK_INELIGIBLE` otherwise). The
+picker offers those who hold the rank first and those flying down after them.
+
+**The complement is a property of the airframe on the sector.** Two pilots on a regional or
+narrow-body aircraft, plus a relief pilot on a wide-body; one cabin crew member per fifty
+installed seats, never fewer than two; and from three cabin crew upward one of them is a purser.
+An A320 with 180 seats needs two pilots and four in the cabin, one of them a purser, because of
+its seats -- nobody types it. A position beyond the complement is refused
+(`CREW_POSITION_NOT_OPEN`), and a seat held beyond it after a swap to a smaller airframe is
+listed rather than hidden.
+
+**So a flight is crewed only once it has an aircraft.** Both who may fly it (the rating) and
+how many must (the complement) come from the airframe, and a flight without one has neither.
+`FLIGHT_NO_AIRCRAFT_ASSIGNED` refuses the assignment, and the screens say "no complement yet"
+rather than drawing seats that may not exist. A departed flight's crew is the record and is
+refused any change; a cancelled flight takes no one new, and anyone still on it can be released
+without a warning about the seat they leave.
+
+---
+
+## 43. Rules that refuse and rules that warn
+
+**Decided.** A crew finding blocks when the assignment cannot be flown as stated, and warns
+when it can be flown but someone should know why it might not be.
+
+Blocking: the flight has departed, is cancelled or has no aircraft; the rank cannot fill the
+position, or the position is not open; the person is away on the day; the type rating is
+missing or lapsed; a required check is missing or lapsed; the person is already on a sector
+whose block overlaps this one.
+
+Warning: the duty would run past its limit; the sector before ends somewhere other than where
+this one starts, or the sector after starts somewhere other than where this one ends
+(`CREW_POSITIONING_REQUIRED`); with nothing before it, the person is based elsewhere
+(`CREW_BASE_MISMATCH`); a release leaves a required seat empty (`CREW_POSITION_UNFILLED`).
+
+**The duty limit warns** because the threshold is a demonstration value (decision 40), and the
+schemes it stands in for have discretion -- an extension the commander may accept on the day --
+that a console cannot judge. The warning gives the arithmetic: report, release, the hours
+against the limit and, where a short break joined two days into one duty, the break.
+**Overlap blocks** because nobody flies two aeroplanes at once. It compares blocks, departure to
+arrival, not duty windows: consecutive sectors in one duty overlap in their report and release
+by design, and refusing them would refuse every multi-sector day.
+
+**Where a person is** is decided by the last sector before this one, else their base. The roster
+for that is read from a week before the sector (`ROSTER_LOOKBACK_DAYS`), not two days: with two,
+someone who night-stopped in Frankfurt three days earlier read as being at home, and the rule
+said `CREW_BASE_MISMATCH` about a pilot who was where the roster had left them.
+
+**Everyone on board is judged again on every read.** The flight's crew panel runs the rule that
+admitted each person against today's facts, so a rating that lapsed or a delay that overran a
+duty since the roster was published shows against their name without anyone looking.
+
+**Positioning is not modelled.** There is no deadhead sector to put a crew on, so a warning about
+being in the wrong place is answered by choosing someone else or accepting it.
+
+---
+
+## 44. Changing the aircraft is a crew change too
+
+**Decided.** Assigning an airframe to a sector that already has crew runs `evaluateCrewFit`
+alongside the aircraft rules, in the review and in the aircraft picker. A pilot on the sector
+who is not rated on the new airframe's type rating on the day is a blocking
+`CREW_MISSING_TYPE_RATING`, naming the pilot; positions the new airframe needs that the old one
+did not -- the relief pilot and extra cabin crew of an A330 -- are a `CREW_COMPLEMENT_INSUFFICIENT`
+warning, because a swap is often how the gap is found and the crew follows.
+
+Only what the swap changes is said. A sector already short of a purser does not become a finding
+about the new airframe; a shortfall the swap creates does. The return leg that travels with the
+airframe (decision 36) is judged with its own crew.
+
+Without this, Scenario A would have let an operator swap an A330 onto a sector crewed for an
+A320 and leave the roster to discover it.
+
+---
+
+## 45. The seed publishes five days of roster, built the way a planner builds one
+
+**Decided.** The seed generates 367 people -- 70 captains, 73 first officers, 14 relief pilots,
+54 pursers, 34 senior cabin crew and 122 cabin crew, based at Belgrade (337) and Niš (30) -- and
+rosters two flown days, today and two days ahead. The days beyond are left open: they are the
+scheduler's to fill, and they are where the acceptance suite finds empty seats without
+disturbing anyone.
+
+**Pairings follow the airframe.** Each aircraft's day is cut into duties at the bases, short
+enough to stay inside the duty limit with a margin, and a crew stays with its aeroplane through
+a duty -- so nobody changes aircraft mid-duty, and the seed never needs the positioning the
+system does not model (decision 43). The people for each duty are drawn from those who are
+where it starts, rested, rated, current, not away and not on a day off. A test runs every
+assignment the seed makes back through the crew rules: nothing may be refused, and the only
+warnings allowed are about where a crew starts. Duties start at a base, so the few sectors that
+start away from one -- the homeward half of a long-haul night-stop whose outbound fell before the
+published window, or a Paris night-stop -- are crewed from base, and the rules say, correctly,
+that nothing on the roster gets those people there (seven sectors over the five days at the time
+of writing: SO501 from New York, SO505 from Toronto, SO509 from Mumbai, SO513 from São Paulo,
+SO503 from Chicago, and SO321 from Paris twice). Positioning would; it is not modelled.
+
+**The cases the screens exist to show are placed on purpose**: a captain whose A320 rating lapsed
+three days ago, a first officer whose proficiency check lapsed, a purser with four days of safety
+training left, cabin crew whose first aid lapsed, seven absences placed by hand and one in twenty
+people with one drawn by hash, and seven open
+positions tomorrow -- cabin crew on SO214, SO215, SO308 and SO309, first officers on SO204 and
+SO205, a purser on SO320 -- for the scheduler to fill. Like the rest of the seed, it is
+deterministic: two machines get the same crew room and the same roster.
+
+---
+
+## 46. Two schedulers, one seat: a crew change locks the flight, then the people
+
+**Decided.** Assigning and releasing lock the flight row, and the person being assigned, with
+`SELECT ... FOR UPDATE` inside the pipeline's transaction before the rule is evaluated
+(`lockForCrewChange`). Recording or withdrawing an absence locks the person.
+
+Two schedulers filling the same captain's seat would each have seen it open and each succeeded;
+two rostering one pilot onto overlapping sectors would each have seen the pilot free. With the
+rows the evaluation reads locked, the second waits for the first and then judges the roster the
+first one left -- which is the evaluation the pipeline promises, against the state inside the
+same transaction (decision 34). Flights before people, and each in id order, so two changes
+never wait on each other.
+
+Migration `0008` is written by hand, like `0003` to `0007`: drizzle-kit does not manage
+triggers, and its snapshots have not tracked the hand-written migrations since.
+
+---
+
+## 47. The board, the picker and the dashboard read the same kernel as the review
+
+**Decided.** The assignment board (`GET /api/crew/board`), the candidate picker
+(`GET /api/flights/:id/crew/candidates`) and the dashboard's crew figures are reads that run the
+same kernel functions the review runs -- `requiredComplement`, `complementStanding`,
+`evaluateCrewStanding`, `evaluateCrewAssignment` -- over facts from the same loaders. None keeps
+a count of its own, so the board's "short" and the dashboard's "short" cannot disagree, and an
+acceptance test holds them to each other and to a sample of flights' own crew.
+
+The picker follows decision 34: it shows every person who could hold the rank, each with the
+verdict the review would give, ordered clear first, then needing acknowledgement, then refused --
+refused ones shown greyed with the reason rather than hidden, because "why can't I use her?" is
+the scheduler's question. It is gated on `flight:assign_crew`, the mutation's own permission, and
+choosing someone runs the rule again inside the transaction that would write the assignment.
+
+---
+
+## 48. The production build ships MapLibre's worker, as MapLibre published it
+
+**Decided.** `LiveMap.tsx` imports `maplibre-gl/dist/maplibre-gl-worker.mjs` with Vite's `?url`
+suffix and passes the address to MapLibre's `setWorkerUrl()` when the live page's code loads,
+before any map exists. The build emits the file byte for byte, under a hashed name
+(`assets/maplibre-gl-worker-<hash>.mjs`), and compiles its address into the `maplibre` chunk.
+Under the dev server the same import resolves to the file in `node_modules` that was always
+loaded there.
+
+**Why the build was broken.** MapLibre parses every source, the land, the routes and the
+station dots, in a Web Worker, and it finds the worker's file beside its own module:
+`new URL("./maplibre-gl-worker.mjs", import.meta.url)`. The dev server serves `node_modules`
+as they are, so the file was always there, and the dev server is what every acceptance test
+drove. A build makes MapLibre's module a chunk in `dist/assets/`; the bundler cannot follow an
+address computed at run time, so nothing put the worker beside it. Served from the build, the
+request for `assets/maplibre-gl-worker.mjs` fell through to `index.html`, the browser refused
+HTML as a worker script, and MapLibre logged "Worker failed to load". The map's `load` event
+never fired, so `/live` showed the water background under "A map layer could not load": no
+land, no routes, no stations, and no aircraft, since the markers wait for the map. It had been
+so since the live map arrived in Phase 4; it was found in Phase 5.
+
+**The file is shipped, not rebuilt.** It is self-contained, with no imports of its own, so it
+works from any address. `?worker` would have sent half a megabyte that MapLibre has already
+built through our bundler a second time, to come out as something MapLibre never tested. A
+plugin copying the file to a fixed name would work, but a fixed name cannot be cached for long,
+and the hash is what lets a MapLibre upgrade reach a browser holding the last one. The worker
+is an asset rather than a chunk, so the chunk budget (decision 38) does not count it; like
+MapLibre's chunk, it is fetched only when `/live` opens.
+
+**Two checks hold it, since the dev server cannot see the fault.** A plugin in
+`apps/web/vite.config.ts` fails the build when the worker is not in it, or is in it with no
+chunk referring to it, which is what removing the `setWorkerUrl()` call leaves.
+`e2e/specs/production-build.ui.spec.ts` opens `/live` from `apps/web/dist`, as
+`production-build.api.spec.ts` boots the API bundle: the page is answered from the build at the
+address the API trusts, and the test fails unless the map loads and everything the page asked
+for was in the build. CI's acceptance job builds both workspaces before the suite.
+
+**What a host must do.** Send `.mjs` files as JavaScript: browsers refuse a module worker that
+arrives as anything else. Vite's preview server does; a host the app is deployed to should be
+checked. The worker's last line names a source map the build does not ship, so browser
+developer tools say they cannot load it. Nothing else notices.
+
+Revisit if MapLibre ships its worker inline or stops looking for it beside its module. Either
+would make the import and both checks redundant.
+
+---
+
+## 49. NODE_ENV is the process's to set, not the shared .env's
+
+**Decided.** `.env.example` no longer sets `NODE_ENV`, and a plugin in `apps/web/vite.config.ts`
+stops any web build that Vite would not make for production.
+
+**What went wrong.** One `.env` at the repository root serves every workspace: the API reads it
+through dotenv, the web app through Vite's `envDir`. `.env.example` has set `NODE_ENV=development`
+since Phase 0, for the API. Vite reads the same line as a request for a development build, which
+is how its documentation says to ask for one. So from 1 September, when the web app began reading
+the root `.env`, every build of it was a development build, Phases 3 to 5 included: React's
+development runtime, the development paths through MUI and React Router, and for every component
+the absolute path of its source file on the machine that built it, shipped to every browser.
+Nothing in the app reads `import.meta.env.DEV`, so nothing behaved differently and nothing
+noticed. It was found from one of those paths, in a production chunk, while fixing MapLibre's
+worker (decision 48).
+
+**Why the line goes, rather than the build working round it.** The API was the line's only
+intended reader, and it runs as development without one: `NODE_ENV` defaults to development in
+`apps/api/src/env.ts`, which keeps the debug log, a seed that will run and recorded entries
+(decision 32) as they were. Vite offers no public way to ignore the line. It settles whether a
+build is for production after the config has run, from `NODE_ENV` as the shell gave it or, failing
+that, as the `.env` gives it, and the switch it keys on, `VITE_USER_NODE_ENV`, is internal.
+Defining `process.env.NODE_ENV` in the config would put the libraries on their production paths
+and leave Vite and the React plugin building for development. A second env file for the web app
+would undo the single file the workspaces share on purpose. A deployed API should be given
+`NODE_ENV=production` by its environment, which dotenv never overrides.
+
+**Why the build stops rather than warns.** Every `.env` copied before this change still has the
+line, and a warning in a build log is the kind decision 38 found people had stopped reading. The
+plugin asks Vite whether the build is for production (`config.isProduction`) and, if not, stops
+with the fix in the message. `NODE_ENV=development` in the shell is refused the same way.
+`vite build --mode development` changes the mode, not `NODE_ENV`, and still builds.
+
+**What it saves.** A first visit downloads 1,044 kB instead of 1,505 kB, 307 kB gzipped instead of
+412 kB. Decision 38 has the sizes by chunk. MapLibre's chunk and its worker are the same in either
+mode.
