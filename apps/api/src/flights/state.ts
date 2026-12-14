@@ -46,6 +46,7 @@ import {
   type OverridableField,
 } from "@airsoko/contracts";
 import { db, type Executor } from "../db/client.ts";
+import { loadFlightInventory } from "../bookings/state.ts";
 import {
   aircraft,
   aircraftCabins,
@@ -475,11 +476,21 @@ export async function loadFlightDetail(
   const seats = await seatsByAircraft(row.aircraftId ? [row.aircraftId] : [], executor);
   const summary = toSummary(row, now, seats);
 
-  const [series, events, rotation, amenities] = await Promise.all([
+  const [series, events, rotation, amenities, inventory] = await Promise.all([
     row.scheduleId ? loadSeries(row.scheduleId, executor) : Promise.resolve(null),
     loadTimeline(id, summary, executor),
     row.aircraftId ? loadRotation(row.aircraftId, id, row.serviceDate, executor) : [],
     loadFlightAmenities(id, row.aircraftId, summary, executor),
+    loadFlightInventory(
+      {
+        id,
+        flightType: row.flightType,
+        aircraftId: row.aircraftId,
+        aircraftSeats: summary.aircraft?.seatsByCabin ?? null,
+        plannedTypeCode: row.plannedTypeCode,
+      },
+      executor,
+    ),
   ]);
 
   return {
@@ -488,12 +499,14 @@ export async function loadFlightDetail(
     timeline: events,
     amenities,
     inventory: {
+      ...inventory.inventory,
+      // What the airframe has installed, as the page has always said: the
+      // cabins above are what the flight sells against.
       seatCapacity: summary.aircraft?.seatCapacity ?? 0,
       seatsByCabin: summary.aircraft?.seatsByCabin ?? {},
-      // Bookings arrive in Phase 6. Zero is the honest figure today, and the
-      // shape is here now because the assignment rules already read it.
-      soldByCabin: {},
-      sold: 0,
+      // The same figures the aircraft-assignment rule reads, from the same kernel.
+      soldByCabin: inventory.soldByCabin,
+      sold: inventory.inventory.total.sold,
     },
     rotation,
   };

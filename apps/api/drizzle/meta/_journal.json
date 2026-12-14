@@ -64,6 +64,13 @@
       "when": 1788538819847,
       "tag": "0008_crew_rostering",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1788625219847,
+      "tag": "0009_booking_inventory",
+      "breakpoints": true
     }
   ]
 }

@@ -1324,3 +1324,81 @@ with the fix in the message. `NODE_ENV=development` in the shell is refused the 
 **What it saves.** A first visit downloads 1,044 kB instead of 1,505 kB, 307 kB gzipped instead of
 412 kB. Decision 38 has the sizes by chunk. MapLibre's chunk and its worker are the same in either
 mode.
+
+---
+
+## 50. Seats are counted from coupons, and each booking fact is kept once
+
+**Decided.** The coupon -- one passenger on one segment -- is what the inventory counts, and it
+has a status of its own: held, confirmed, checked in, standby or cancelled (`COUPON_STATUSES`).
+Migration 0009 renames `seat_assignments` to `coupons`, because a standby or cancelled passenger
+has a row and no seat, and replaces its status, which was the seat map's vocabulary. Every seat
+figure -- sold, available, blocked, checked in, standby and load factor, per cabin and per flight
+-- comes from `packages/domain/src/inventory.ts`, over coupons that the loaders in
+`apps/api/src/bookings/state.ts` count by cabin, status and passenger type in one query for any
+number of flights. Nothing stores a count. The flight page, the aircraft-assignment rule on both
+legs of an out-and-back, flight delete and the status change all read these functions, as
+decision 47 has the crew screens do.
+
+**Each fact is kept once.** Before 0009, check-in was stored three times: in the booking's status,
+the segment's status, and the seat assignment's status with its `checked_in_at`. Disruption was
+also stored three times: in the booking's status, the segment's status and `bookings.disrupted_at`.
+Now:
+
+- Check-in lives on the coupon. Its status is `checked_in` exactly when `checked_in_at` is set, and
+  a constraint holds the two together.
+- Disruption lives on the segment (`disrupted_at`, `disruption_note`), because it is a flight that
+  changes.
+- A booking stores no status. `bookingStatus` works one out from its coupons, its segments and
+  their flights, taking the first that applies: cancelled, disrupted, held, flown, checked in,
+  confirmed. Because nothing stores it, it cannot disagree with the passengers it describes. The
+  `booking_status` type is dropped; `BOOKING_STATUSES` stays as the list of values it can take.
+- What a seat on the map is doing (available, occupied, blocked or unserviceable) is worked out from
+  the seat, the flight's blocks and the coupons each time it is read. It is not a database type
+  either. `seat_status` mixed seat states with passenger states, so a seat could be "standby".
+
+**What "sold" means.** A coupon that is held, confirmed or checked in, for a passenger who takes a
+seat. A lap infant takes none. `passenger_type` is now an enum, since the count depends on it, not
+free text. A standby passenger holds nothing until cleared. Positioning, cargo and ferry flights
+sell nothing, whatever their airframe has installed. The database enforces three rules the kernel
+relies on:
+
+- Standby and cancelled coupons hold no seat.
+- A seat label is held by one passenger per flight.
+- A coupon's flight is always its segment's flight. Its foreign key to the segment includes the
+  flight, so moving a segment moves its coupons too.
+
+**Capacity without a tail.** A flight with no airframe sells against its planned type: the fewest
+seats any active airframe of that type has, cabin by cabin. Whichever tail is assigned later, no
+cabin will have been sold beyond its seats. The figure is marked provisional
+(`capacitySource: "planned_type"`). The flight page's `seatCapacity` and `seatsByCabin` still mean
+what the assigned airframe has installed, zero without one, so the page reads as it did before.
+The new cabin and total figures show what the flight sells against.
+
+**Blocked and available.** Physical seats come off sale first: seats unserviceable on the airframe,
+and seats blocked by hand in `flight_seat_blocks`. A block records the flight, seat label, reason,
+who and when, with one block per seat per flight. A seat that is both is counted once. The policy's
+hold-back (`inventory.blockedSeatsPerCabin`) is a number of seats, not particular seats.
+Physically unavailable seats count towards it, and it takes more seats off sale only while unsold
+seats remain. So available never goes below zero. Blocked, sold and available add up to the
+capacity, unless passengers already sit in seats that have since been taken off sale. A cabin sold
+beyond its seats reports `oversold`, cabin by cabin, because a spare business seat does not seat an
+economy passenger.
+
+**Seats follow their label, within the booked cabin.** The seat map, and the remap an aircraft
+change will use, keep a passenger in the seat with the same label on the new airframe, but only if
+that seat is in the cabin they booked. Row 4 is business on an A320 and economy on an A319. The
+remap also requires the seat to be usable. Anyone else keeps their old label but has no seat
+assigned. Choosing a new seat for them is a separate decision, so the remap does not pick one. If
+two passengers hold the same label, the seat goes first to the one who has checked in, then to a
+ticketed passenger, then to a held one. Blocks are placed after passengers and never take a seat
+from one.
+
+**A status change does not cancel a booked flight.** `POST /api/flights/:id/status` refuses
+`cancelled` while any booking still has a passenger travelling on the flight (`FLIGHT_HAS_BOOKINGS`).
+This holds until Phase 7's cancellation flags those bookings and tells the passengers. Deleting a
+flight is refused while any booking has a segment on it, including bookings whose passengers have
+all cancelled, so a booking never loses the flight its segment points to.
+
+Revisit if a booking needs a status that no coupon, segment or flight can express, such as a hold
+for fraud review. That would be a new fact needing its own column, not a copy of one already kept.

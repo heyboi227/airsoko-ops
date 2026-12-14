@@ -9,6 +9,7 @@ import { resolveCountries, resolveStations } from "./reference/index.ts";
 import { DEMO_PASSWORD, SEED_USERS, deterministicSalt } from "./users.ts";
 import { seedAircraftTypes, seedAirlines, seedFleet, seedNetwork } from "./operation.ts";
 import { seedAmenities, seedMaintenance } from "./maintenance.ts";
+import { seedFareProducts } from "./commercial.ts";
 import { ROSTER_DAYS_AFTER, ROSTER_DAYS_BEFORE } from "./crew-roster.ts";
 import { seedCrew } from "./crew.ts";
 import { applyRecordedEntries } from "../recorded/replay.ts";
@@ -211,6 +212,9 @@ async function main(): Promise<void> {
   logger.info(
     `  amenities: ${amenityCounts.amenities} configured, ${amenityCounts.assignments} assignments`,
   );
+
+  const fares = await seedFareProducts();
+  logger.info(`  fares:     ${fares.products} fare products across ${fares.cabins} cabins`);
 
   const timeZones = new Map(stations.map((station) => [station.iataCode, station.timeZone]));
   const crew = await seedCrew(network.generated, day, now, (iata) => {

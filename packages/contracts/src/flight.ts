@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { flightInventorySchema } from "./booking.ts";
 import {
   amenityScopeSchema,
   cabinClassSchema,
@@ -235,11 +236,15 @@ export const flightDetailSchema = flightSummarySchema.extend({
   /** Empty when no aircraft is assigned: there are no cabins to offer it in. */
   amenities: z.array(flightAmenitySchema),
   /**
-   * Seats installed against seats sold. Sold is zero until Phase 6 puts
-   * bookings behind it; the shape is here now because the aircraft-assignment
-   * rules already read it and Scenario F is decided on these numbers.
+   * Seats installed against seats sold, and the rest of the cabin figures.
+   *
+   * `seatCapacity` and `seatsByCabin` are what the assigned airframe has
+   * installed, and are zero without one. The cabins and the total are what the
+   * flight sells against, which without an airframe is its planned type's
+   * layout, marked provisional. Sold is the same figure the aircraft-assignment
+   * rules read, from the same kernel, so Scenario F is decided on these numbers.
    */
-  inventory: z.object({
+  inventory: flightInventorySchema.extend({
     seatCapacity: z.number().int(),
     seatsByCabin: z.record(z.string(), z.number().int()),
     soldByCabin: z.record(z.string(), z.number().int()),

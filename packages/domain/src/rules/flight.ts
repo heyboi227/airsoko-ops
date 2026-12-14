@@ -341,6 +341,11 @@ function curfewFinding(
 export interface StatusChangeContext {
   now: Instant;
   policy: OperationalPolicy;
+  /**
+   * Bookings with somebody still travelling on this flight: a coupon on it
+   * that is not cancelled.
+   */
+  bookingCount: number;
 }
 
 export function evaluateStatusChange(
@@ -376,6 +381,22 @@ export function evaluateStatusChange(
       ),
     );
     return builder.build();
+  }
+
+  // --- A booked flight is not cancelled by a status change ----------------
+  // Cancelling a flight with passengers on it has to flag their bookings and
+  // tell them, and a status change does neither: it would leave them ticketed
+  // on a sector that is not operating, with nothing anywhere saying so. Until
+  // cancellation carries that work (Scenario B), the status refuses it.
+  if (next === "cancelled" && context.bookingCount > 0) {
+    builder.add(
+      blocking(
+        "FLIGHT_HAS_BOOKINGS",
+        `${context.bookingCount} booking${context.bookingCount === 1 ? "" : "s"} on ${flight.flightNumber}`,
+        `Passengers are booked on ${flight.flightNumber}. Changing its status to cancelled would leave them ticketed on a flight that is not operating, and would flag none of their bookings. Move or cancel the ${context.bookingCount === 1 ? "booking" : `${context.bookingCount} bookings`} first.`,
+        { subject },
+      ),
+    );
   }
 
   // --- An operation needs an aeroplane ------------------------------------
@@ -664,7 +685,10 @@ export function evaluateReleaseAircraft(
 
 export interface DeleteFlightContext {
   now: Instant;
-  /** Bookings still attached to this flight. Zero until Phase 6. */
+  /**
+   * Bookings with a segment on this flight, cancelled passengers included: a
+   * booking's record of a flight is not deleted out from under it.
+   */
   bookingCount: number;
   series: SeriesFacts | null;
 }
