@@ -71,6 +71,7 @@ import {
 } from "../../flights/state.ts";
 import { loadFleet } from "../../fleet/state.ts";
 import { loadCrewFit } from "../../crew/state.ts";
+import { loadBookingCounts, loadSoldByCabin } from "../../bookings/state.ts";
 import { actorOf, requireAuth, requirePermission } from "../auth.ts";
 import { ApiProblem, notFound, pathParam } from "../errors.ts";
 import { runIntent, type IntentResult } from "../../pipeline/runIntent.ts";
@@ -870,8 +871,14 @@ flightsRouter.post(
       actor,
       options,
       now,
-      evaluate: async () =>
-        evaluateStatusChange(flight, input.status, { now, policy: DEFAULT_POLICY }),
+      evaluate: async (tx) => {
+        const bookings = await loadBookingCounts([id], tx);
+        return evaluateStatusChange(flight, input.status, {
+          now,
+          policy: DEFAULT_POLICY,
+          bookingCount: bookings.get(id)?.live ?? 0,
+        });
+      },
       apply: async (tx) => {
         const phase = PHASE_FOR_STATUS[input.status];
 
@@ -1167,14 +1174,14 @@ flightsRouter.delete(
       actor,
       options,
       now,
-      evaluate: async () =>
-        evaluateDeleteFlight(flight, {
+      evaluate: async (tx) => {
+        const bookings = await loadBookingCounts([id], tx);
+        return evaluateDeleteFlight(flight, {
           now,
-          // Bookings arrive in Phase 6; the rule reads the count today so the
-          // refusal lands the moment there is something to refuse for.
-          bookingCount: 0,
+          bookingCount: bookings.get(id)?.total ?? 0,
           series,
-        }),
+        });
+      },
       apply: async (tx) => {
         await tx.delete(flightInstances).where(eq(flightInstances.id, id));
 
@@ -1354,6 +1361,8 @@ function sectorToFly(
   },
   route: RouteEndpoints,
   plannedTypeCode: string | null,
+  /** Seats sold by cabin, as `loadSoldByCabin` counts them. */
+  soldByCabin: Readonly<Record<string, number>>,
 ): SectorToFly {
   return {
     flightId: flight.id,
@@ -1364,9 +1373,7 @@ function sectorToFly(
     destination: route.destination,
     scheduledDeparture: flight.scheduledDeparture,
     scheduledArrival: flight.scheduledArrival,
-    // Zero until Phase 6. The rule reads it today so Scenario F lands the
-    // moment bookings exist, with nothing here to change.
-    soldByCabin: {},
+    soldByCabin,
     ...(plannedTypeCode ? { plannedTypeCode } : {}),
   };
 }
@@ -1477,14 +1484,18 @@ async function loadRotationFacts(
   now: string,
   executor: Executor = db,
 ): Promise<RotationFacts> {
-  const sector = sectorToFly(flight, route, await plannedTypeFor(flight.scheduleId));
-  const [outboundFacts, leg, outboundCrew] = await Promise.all([
+  const [outboundFacts, leg, outboundCrew, plannedTypeCode] = await Promise.all([
     loadAssignmentFacts(aircraftIds, flight, executor),
     loadReturnLeg(flight, executor),
     // An aircraft swap is a crew change too: the people rostered on the
     // sector have to be rated on whatever replaces the airframe.
     loadCrewFit({ flightId: flight.id, serviceDate: flight.serviceDate }, executor),
+    plannedTypeFor(flight.scheduleId),
   ]);
+  // Both legs' seats in one read, since a tail carried onto the return leg
+  // has to seat the passengers on both.
+  const sold = await loadSoldByCabin(leg ? [flight.id, leg.id] : [flight.id], executor);
+  const sector = sectorToFly(flight, route, plannedTypeCode, sold.get(flight.id) ?? {});
 
   const alone = (candidate: CandidateAircraft) =>
     evaluateAircraftAssignment(candidate, sector, {
@@ -1499,7 +1510,12 @@ async function loadRotationFacts(
     return { sector, returnLeg: null, alone, withReturnLeg: () => null };
   }
 
-  const legSector = sectorToFly(leg, legRoute, await plannedTypeFor(leg.scheduleId));
+  const legSector = sectorToFly(
+    leg,
+    legRoute,
+    await plannedTypeFor(leg.scheduleId),
+    sold.get(leg.id) ?? {},
+  );
   const [legFacts, legCrew] = await Promise.all([
     loadAssignmentFacts(aircraftIds, leg, executor),
     loadCrewFit({ flightId: leg.id, serviceDate: leg.serviceDate }, executor),

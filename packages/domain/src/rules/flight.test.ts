@@ -237,6 +237,7 @@ describe("evaluateStatusChange", () => {
     const evaluation = evaluateStatusChange(flight({ status: "scheduled" }), "airborne", {
       now: NOW,
       policy: DEFAULT_POLICY,
+      bookingCount: 0,
     });
     expect(isBlocking(evaluation.findings)).toBe(true);
     const finding = evaluation.findings[0];
@@ -248,6 +249,7 @@ describe("evaluateStatusChange", () => {
     const evaluation = evaluateStatusChange(flight({ status: "boarding" }), "boarding", {
       now: NOW,
       policy: DEFAULT_POLICY,
+      bookingCount: 0,
     });
     expect(isBlocking(evaluation.findings)).toBe(true);
   });
@@ -261,6 +263,7 @@ describe("evaluateStatusChange", () => {
       {
         now: NOW,
         policy: DEFAULT_POLICY,
+        bookingCount: 0,
       },
     );
     expect(isBlocking(pushback.findings)).toBe(true);
@@ -269,7 +272,7 @@ describe("evaluateStatusChange", () => {
     const boarding = evaluateStatusChange(
       { ...unassigned, status: "check_in_open" },
       "boarding",
-      { now: NOW, policy: DEFAULT_POLICY },
+      { now: NOW, policy: DEFAULT_POLICY, bookingCount: 0 },
     );
     expect(isBlocking(boarding.findings)).toBe(false);
     expect(warningCodes(boarding.findings)).toContain("FLIGHT_NO_AIRCRAFT_ASSIGNED");
@@ -279,12 +282,14 @@ describe("evaluateStatusChange", () => {
     const onto = evaluateStatusChange(flight({ status: "scheduled" }), "check_in_open", {
       now: NOW,
       policy: DEFAULT_POLICY,
+      bookingCount: 0,
     });
     expect(onto.consequences.map((item) => item.kind)).toContain("map_visibility_changed");
 
     const off = evaluateStatusChange(flight({ status: "taxi_in" }), "arrived", {
       now: NOW,
       policy: DEFAULT_POLICY,
+      bookingCount: 0,
     });
     expect(
       off.consequences.find((item) => item.kind === "map_visibility_changed")?.summary,
@@ -295,9 +300,42 @@ describe("evaluateStatusChange", () => {
     const evaluation = evaluateStatusChange(flight({ status: "arrived" }), "airborne", {
       now: NOW,
       policy: DEFAULT_POLICY,
+      bookingCount: 0,
     });
     expect(isBlocking(evaluation.findings)).toBe(true);
     expect(evaluation.findings[0]?.detail).toMatch(/its day is over/);
+  });
+
+  it("refuses to cancel a booked flight, naming how many bookings", () => {
+    const evaluation = evaluateStatusChange(flight({ status: "scheduled" }), "cancelled", {
+      now: NOW,
+      policy: DEFAULT_POLICY,
+      bookingCount: 3,
+    });
+    expect(isBlocking(evaluation.findings)).toBe(true);
+    const finding = evaluation.findings.find((item) => item.code === "FLIGHT_HAS_BOOKINGS");
+    expect(finding?.severity).toBe("blocking");
+    expect(finding?.title).toBe("3 bookings on SO412");
+    expect(finding?.detail).toMatch(/Move or cancel the 3 bookings first/);
+  });
+
+  it("still cancels a flight nobody is booked on", () => {
+    const evaluation = evaluateStatusChange(flight({ status: "scheduled" }), "cancelled", {
+      now: NOW,
+      policy: DEFAULT_POLICY,
+      bookingCount: 0,
+    });
+    expect(isBlocking(evaluation.findings)).toBe(false);
+    expect(codes(evaluation.findings)).not.toContain("FLIGHT_HAS_BOOKINGS");
+  });
+
+  it("does not let bookings stand in the way of any other status", () => {
+    const evaluation = evaluateStatusChange(flight({ status: "scheduled" }), "check_in_open", {
+      now: NOW,
+      policy: DEFAULT_POLICY,
+      bookingCount: 120,
+    });
+    expect(codes(evaluation.findings)).not.toContain("FLIGHT_HAS_BOOKINGS");
   });
 });
 

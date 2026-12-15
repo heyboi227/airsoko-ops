@@ -170,14 +170,17 @@ export const CABIN_CLASSES = ["business", "premium_economy", "economy"] as const
 export const cabinClassSchema = z.enum(CABIN_CLASSES);
 export type CabinClass = z.infer<typeof cabinClassSchema>;
 
-export const SEAT_STATUSES = [
-  "available",
-  "sold",
-  "blocked",
-  "checked_in",
-  "standby",
-  "unserviceable",
-] as const;
+/**
+ * What a seat on the seat map is doing on one flight. Derived, never stored:
+ * the seat's own serviceability, the flight's seat blocks and the coupons that
+ * hold it decide it on every read.
+ *
+ * These are the seat's states, not the passenger's. Whether the person in it
+ * has checked in, or is still waiting on standby, is the coupon's status --
+ * `COUPON_STATUSES` below. One vocabulary used to hold both, so a seat could be
+ * "standby", which no seat ever is (decision 50).
+ */
+export const SEAT_STATUSES = ["available", "occupied", "blocked", "unserviceable"] as const;
 export const seatStatusSchema = z.enum(SEAT_STATUSES);
 export type SeatStatus = z.infer<typeof seatStatusSchema>;
 
@@ -243,6 +246,47 @@ export type CrewSection = z.infer<typeof crewSectionSchema>;
 
 // --- Bookings --------------------------------------------------------------
 
+/**
+ * Where one passenger stands on one segment: the flight coupon's status, and
+ * the one place each of these facts is kept (decision 50).
+ *
+ *  - `held`: in the inventory, not yet ticketed.
+ *  - `confirmed`: ticketed.
+ *  - `checked_in`: ticketed and checked in. The coupon's `checked_in_at` is
+ *    set exactly when this is, and the database holds the two together.
+ *  - `standby`: listed for the flight without a seat in its inventory.
+ *  - `cancelled`: no longer travelling on this segment.
+ *
+ * Flown and no-show are not statuses: once the flight has gone, a checked-in
+ * coupon flew and a confirmed one did not, and the flight already says when it
+ * went.
+ */
+export const COUPON_STATUSES = [
+  "held",
+  "confirmed",
+  "checked_in",
+  "standby",
+  "cancelled",
+] as const;
+export const couponStatusSchema = z.enum(COUPON_STATUSES);
+export type CouponStatus = z.infer<typeof couponStatusSchema>;
+
+/**
+ * Passenger type, as the fare and the inventory read it.
+ *
+ * `infant` is a lap infant: under two, travelling on an adult's lap, with no
+ * seat of their own and so no seat in the inventory. An infant given a seat of
+ * their own is booked as a `child`, because a seat is what the inventory counts.
+ */
+export const PASSENGER_TYPES = ["adult", "child", "infant"] as const;
+export const passengerTypeSchema = z.enum(PASSENGER_TYPES);
+export type PassengerType = z.infer<typeof passengerTypeSchema>;
+
+/**
+ * What a booking is, read as a whole. Derived from its coupons, its segments
+ * and their flights on every read -- `bookingStatus` in the domain package --
+ * and stored nowhere, so it cannot disagree with the passengers it summarises.
+ */
 export const BOOKING_STATUSES = [
   "held",
   "confirmed",

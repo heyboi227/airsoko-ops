@@ -5,8 +5,8 @@ import {
   ALERT_SEVERITIES,
   ALERT_STATUSES,
   AMENITY_SCOPES,
-  BOOKING_STATUSES,
   CABIN_CLASSES,
+  COUPON_STATUSES,
   CREW_RANKS,
   CREW_UNAVAILABILITY_KINDS,
   DELAY_REASONS,
@@ -14,11 +14,11 @@ import {
   FLIGHT_STATUSES,
   FLIGHT_TYPES,
   MAINTENANCE_CHECK_TYPES,
+  PASSENGER_TYPES,
   PAYMENT_STATUSES,
   RESOURCE_KINDS,
   ROLES,
   ROUTE_STATUSES,
-  SEAT_STATUSES,
   SSR_CODES,
 } from "@airsoko/contracts";
 
@@ -50,7 +50,6 @@ export const maintenanceCheckTypeEnum = pgEnum(
 );
 
 export const cabinClassEnum = pgEnum("cabin_class", CABIN_CLASSES);
-export const seatStatusEnum = pgEnum("seat_status", SEAT_STATUSES);
 export const amenityScopeEnum = pgEnum("amenity_scope", AMENITY_SCOPES);
 
 export const flightStatusEnum = pgEnum("flight_status", FLIGHT_STATUSES);
@@ -64,6 +63,10 @@ export const crewUnavailabilityKindEnum = pgEnum(
   CREW_UNAVAILABILITY_KINDS,
 );
 
-export const bookingStatusEnum = pgEnum("booking_status", BOOKING_STATUSES);
+// A booking's status and a seat's status on the map are derived on every read,
+// so neither has a type here (decision 50). The coupon's status is the stored
+// fact both are read from.
+export const couponStatusEnum = pgEnum("coupon_status", COUPON_STATUSES);
+export const passengerTypeEnum = pgEnum("passenger_type", PASSENGER_TYPES);
 export const paymentStatusEnum = pgEnum("payment_status", PAYMENT_STATUSES);
 export const ssrCodeEnum = pgEnum("ssr_code", SSR_CODES);

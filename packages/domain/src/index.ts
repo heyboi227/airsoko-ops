@@ -9,6 +9,8 @@ export * from "./crew.ts";
 export * from "./flights.ts";
 export * from "./telemetry.ts";
 export * from "./amenities.ts";
+export * from "./inventory.ts";
+export * from "./bookings.ts";
 export * from "./rules/airport.ts";
 export * from "./rules/aircraft.ts";
 export * from "./rules/aircraft-record.ts";
