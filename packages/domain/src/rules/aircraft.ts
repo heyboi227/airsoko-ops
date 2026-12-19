@@ -1,5 +1,16 @@
-import type { AircraftBodyType, AircraftServiceability, Id, Instant } from "@airsoko/contracts";
-import { SERVICEABILITY_LABELS, UNSERVICEABLE } from "@airsoko/contracts";
+import type {
+  AircraftBodyType,
+  AircraftServiceability,
+  CabinClass,
+  Id,
+  Instant,
+} from "@airsoko/contracts";
+import {
+  CABIN_CLASSES,
+  CABIN_CLASS_LABELS,
+  SERVICEABILITY_LABELS,
+  UNSERVICEABLE,
+} from "@airsoko/contracts";
 import { EvaluationBuilder, blocking, consequence, resourceRef, warning } from "../intent.ts";
 import type { Evaluation } from "../intent.ts";
 import { distanceNm } from "../geo.ts";
@@ -273,18 +284,29 @@ export function evaluateAircraftAssignment(
     );
   }
 
-  for (const [cabin, sold] of Object.entries(sector.soldByCabin)) {
-    const available = aircraft.seatsByCabin[cabin] ?? 0;
-    if (sold > available) {
-      builder.add(
-        blocking(
-          "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
-          `${cabin.replace(/_/g, " ")}: ${sold} sold, ${available} seats`,
-          `${aircraft.registration} has ${available} ${cabin.replace(/_/g, " ")} seats against ${sold} sold on ${sector.flightNumber}. Those passengers need re-accommodating before this change can stand.`,
-          { subject },
-        ),
-      );
-    }
+  // Then each cabin, front to back, with its own shortfall. A spare business
+  // seat does not seat an economy passenger (decision 50), so the total above
+  // can pass while a cabin cannot take its passengers. And how many people to
+  // move out of which cabin is the number an operator acts on.
+  for (const cabin of cabinsFrontToBack(sector.soldByCabin)) {
+    const sold = sector.soldByCabin[cabin] ?? 0;
+    const seats = aircraft.seatsByCabin[cabin] ?? 0;
+    if (sold <= seats) continue;
+
+    const name = cabinName(cabin);
+    const shortfall = sold - seats;
+    const against =
+      seats === 0
+        ? `${aircraft.registration} has no ${name.toLowerCase()} cabin, and ${sector.flightNumber} has ${sold} seats sold in ${name.toLowerCase()}.`
+        : `${aircraft.registration} has ${seats} ${name.toLowerCase()} seats against ${sold} sold on ${sector.flightNumber}, ${shortfall} short.`;
+    builder.add(
+      blocking(
+        "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
+        `${name}: ${shortfall} passengers more than seats`,
+        `${against} Those passengers need moving to another cabin or flight before this change can stand.`,
+        { subject },
+      ),
+    );
   }
 
   // --- Is it the type the schedule was planned on? -------------------------
@@ -457,6 +479,25 @@ function findingPrint(finding: {
   detail: string;
 }) {
   return `${finding.code}|${finding.severity}|${finding.title}|${finding.detail}`;
+}
+
+function isCabinClass(cabin: string): cabin is CabinClass {
+  return (CABIN_CLASSES as readonly string[]).includes(cabin);
+}
+
+/** "Business", "Premium Economy": a cabin as the review names it. */
+function cabinName(cabin: string): string {
+  return isCabinClass(cabin) ? CABIN_CLASS_LABELS[cabin] : cabin.replace(/_/g, " ");
+}
+
+/**
+ * The cabins in a by-cabin figure, front of the aeroplane to the back. The
+ * figure's own key order is whatever order the coupons were counted in.
+ */
+function cabinsFrontToBack(byCabin: Readonly<Record<string, number>>): string[] {
+  const rank = (cabin: string) =>
+    isCabinClass(cabin) ? CABIN_CLASSES.indexOf(cabin) : CABIN_CLASSES.length;
+  return Object.keys(byCabin).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 function describeCabins(seatsByCabin: Readonly<Record<string, number>>): string {

@@ -279,6 +279,67 @@ describe("aircraft assignment", () => {
     expect(isBlocking(result.findings)).toBe(true);
   });
 
+  it("names each short cabin with its own shortfall, front to back", () => {
+    // An A320's passengers offered an A319: 14 business into 12, 123 economy
+    // into 114. Counted economy first, as a loader may hand them over.
+    const result = evaluateAircraftAssignment(
+      narrowBody({
+        registration: "YU-APB",
+        typeCode: "A319",
+        seatCapacity: 126,
+        seatsByCabin: { business: 12, economy: 114 },
+      }),
+      sector({ soldByCabin: { economy: 123, business: 14 } }),
+      context(),
+    );
+
+    const total = result.findings.find((f) => f.code === "AIRCRAFT_CAPACITY_BELOW_SOLD");
+    expect(total?.title).toBe("11 passengers more than seats");
+
+    const cabins = result.findings.filter(
+      (f) => f.code === "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
+    );
+    expect(cabins.map((f) => f.severity)).toEqual(["blocking", "blocking"]);
+    expect(cabins.map((f) => f.title)).toEqual([
+      "Business: 2 passengers more than seats",
+      "Economy: 9 passengers more than seats",
+    ]);
+    expect(cabins[0]?.detail).toContain(
+      "YU-APB has 12 business seats against 14 sold on SO200",
+    );
+    expect(cabins[1]?.detail).toContain("114 economy seats against 123 sold");
+    expect(cabins[1]?.detail).toContain("9 short");
+  });
+
+  it("does not name a cabin that still seats its passengers", () => {
+    const result = evaluateAircraftAssignment(
+      narrowBody({ seatCapacity: 126, seatsByCabin: { business: 12, economy: 114 } }),
+      sector({ soldByCabin: { business: 14, economy: 100 } }),
+      context(),
+    );
+    const cabins = result.findings.filter(
+      (f) => f.code === "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
+    );
+    expect(cabins.map((f) => f.title)).toEqual(["Business: 2 passengers more than seats"]);
+  });
+
+  it("says so when the airframe has no such cabin at all", () => {
+    const result = evaluateAircraftAssignment(
+      narrowBody({
+        registration: "YU-ALA",
+        typeCode: "AT76",
+        seatCapacity: 72,
+        seatsByCabin: { economy: 72 },
+      }),
+      sector({ soldByCabin: { business: 6, economy: 60 } }),
+      context(),
+    );
+    const cabin = result.findings.find((f) => f.code === "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD");
+    expect(cabin?.title).toBe("Business: 6 passengers more than seats");
+    expect(cabin?.detail).toContain("YU-ALA has no business cabin");
+    expect(cabin?.detail).toContain("6 seats sold in business");
+  });
+
   // --- Maintenance limits --------------------------------------------------
 
   it("warns when a check is approaching", () => {

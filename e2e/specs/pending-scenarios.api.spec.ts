@@ -15,7 +15,9 @@ import { test } from "@playwright/test";
  * specifications in `flights.api.spec.ts` and `schedules.api.spec.ts`, and
  * their UI halves in `flights.ui.spec.ts`. Scenario E left in Phase 4 and is
  * exercised by `live.api.spec.ts` and `live.ui.spec.ts`. Scenario D left in
- * Phase 5 for `crew.api.spec.ts` and `crew.ui.spec.ts`.
+ * Phase 5 for `crew.api.spec.ts` and `crew.ui.spec.ts`. Scenario F's refusal
+ * left in Phase 6 for `scenario-f-capacity-reduction.api.spec.ts`; what
+ * resolves it is still here.
  */
 
 test.describe("Scenario B: flight cancellation (Phase 7)", () => {
@@ -32,19 +34,19 @@ test.describe("Scenario B: flight cancellation (Phase 7)", () => {
   });
 });
 
-test.describe("Scenario F: capacity reduction (raised in Phase 3, held at Phase 6)", () => {
-  // The rule exists and is unit-tested: `evaluateAircraftAssignment` raises
-  // AIRCRAFT_CAPACITY_BELOW_SOLD and AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD, and
-  // POST /api/flights/:id/aircraft already reads `soldByCabin` on every call.
-  // What is missing is a booking to sell a seat, so the figure is always zero
-  // and the finding can never fire. Phase 6 supplies the data, not the rule.
-  test.fixme("a smaller aircraft below seats sold raises a critical finding", async () => {
-    // AIRCRAFT_CAPACITY_BELOW_SOLD, blocking, naming the affected cabins and
-    // the shortfall per cabin -- not just a total.
-  });
-
-  test.fixme("inventory is never silently corrupted", async () => {
-    // After the refusal, seats sold and seat assignments must be byte-identical
-    // to before. The resolution path requires an explicit authorised action.
+test.describe("Scenario F: the authorised resolution (Phase 6, task 6)", () => {
+  // The refusal is claimed: a smaller airframe below seats sold is refused
+  // cabin by cabin, no acknowledgement or role gets it through, and every
+  // coupon and seat is byte-identical afterwards. What resolves it is moving
+  // passengers to another cabin or flight (decided 14 December), and nothing
+  // can move a passenger until task 6.
+  test.fixme("moving the passengers is the resolution, and then the swap stands", async () => {
+    // On the fixture from `support/bookings.ts`: as a role holding
+    // booking:write, move each short cabin's shortfall out -- to a cabin with
+    // seats, or to another flight -- each move previewed, applied and audited.
+    // The same swap then reviews applicable. Applying it keeps every remaining
+    // passenger, on the seat with their label where the new airframe has one
+    // in their cabin, and names anyone it cannot seat (SEAT_ASSIGNMENTS_ORPHANED)
+    // rather than dropping them.
   });
 });
