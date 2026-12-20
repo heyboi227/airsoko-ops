@@ -14,7 +14,14 @@ import {
 import { EvaluationBuilder, blocking, consequence, resourceRef, warning } from "../intent.ts";
 import type { Evaluation } from "../intent.ts";
 import { distanceNm } from "../geo.ts";
-import { grouped } from "../format.ts";
+import { counted, grouped, listed } from "../format.ts";
+import {
+  seatChange,
+  type FlightSeating,
+  type LayoutSeat,
+  type SeatChange,
+  type UnseatedPassenger,
+} from "../inventory.ts";
 import { epochMs, gapMinutes, intervalsOverlap, minutesBetween } from "../time.ts";
 import { maintenanceStanding, type MaintenanceLimits } from "../fleet.ts";
 import type { OperationalPolicy } from "../policy.ts";
@@ -60,13 +67,29 @@ export interface SectorToFly {
   destination: { latitude: number; longitude: number };
   scheduledDeparture: Instant;
   scheduledArrival: Instant;
-  /** Seats already sold, by cabin. Empty until bookings exist in Phase 6. */
+  /** Seats already sold, by cabin, as the inventory kernel counts them. */
   soldByCabin: Readonly<Record<string, number>>;
   /**
    * The type the recurring schedule plans this sector on, when it came from
    * one. Absent for an ad-hoc flight, which is planned on nothing.
    */
   plannedTypeCode?: string;
+  /**
+   * The airframe flying the sector now. A shortfall it already has is one a
+   * change carries over rather than makes (decision 51). Absent or null for a
+   * sector with no airframe, which has nothing to carry over.
+   */
+  currentAircraft?: {
+    id: Id;
+    registration: string;
+    seatsByCabin: Readonly<Record<string, number>>;
+  } | null;
+  /**
+   * The passengers and blocks holding a seat on the sector. A change carries
+   * them onto the new airframe by seat label; without them the rule says
+   * nothing about seats.
+   */
+  seating?: FlightSeating;
 }
 
 /** Another sector the same airframe is already committed to. */
@@ -99,6 +122,11 @@ export interface AssignAircraftContext {
    * and its complement may ask for more people than are rostered.
    */
   crew?: CrewFitContext;
+  /**
+   * The candidate's physical seats, for carrying the sector's seating onto it.
+   * Given whenever the sector has someone or something in a seat.
+   */
+  layout?: readonly LayoutSeat[];
 }
 
 export function evaluateAircraftAssignment(
@@ -271,14 +299,41 @@ export function evaluateAircraftAssignment(
   }
 
   // --- Will it hold the passengers already sold? ---------------------------
-  const totalSold = Object.values(sector.soldByCabin).reduce((sum, seats) => sum + seats, 0);
+  // Judged against the airframe on the sector now. A change that leaves more
+  // passengers without a seat than today is refused: it makes the shortfall,
+  // or makes it deeper. One that leaves no more than today carries over a
+  // shortfall the flight already has, and is a warning -- an oversold flight
+  // can still take a tail the size of its own. A sector with no airframe has
+  // nothing to carry over, so any shortfall is the change's own (decision 51).
+  // The airframe already on the sector changes nothing about its seats: when
+  // it is offered again to carry it onto the return leg, the leg's capacity
+  // is the question, not this sector's.
+  const current = sector.currentAircraft ?? null;
+  const changesAirframe = current?.id !== aircraft.id;
+  const totalSold = changesAirframe ? seatTotal(sector.soldByCabin) : 0;
+  const totalShort = Math.max(0, totalSold - aircraft.seatCapacity);
+  const currentCapacity = current ? seatTotal(current.seatsByCabin) : 0;
+  const totalShortNow = current ? Math.max(0, totalSold - currentCapacity) : 0;
 
-  if (totalSold > aircraft.seatCapacity) {
+  if (totalShort > totalShortNow) {
+    const deeper =
+      current && totalShortNow > 0
+        ? ` ${current.registration} has ${currentCapacity}, ${totalShortNow} short already.`
+        : "";
     builder.add(
       blocking(
         "AIRCRAFT_CAPACITY_BELOW_SOLD",
-        `${totalSold - aircraft.seatCapacity} passengers more than seats`,
-        `${sector.flightNumber} has ${totalSold} seats sold; ${aircraft.registration} has ${aircraft.seatCapacity}. Offloading passengers is not something this system will do implicitly.`,
+        `${totalShort} passengers more than seats`,
+        `${sector.flightNumber} has ${totalSold} seats sold; ${aircraft.registration} has ${aircraft.seatCapacity}.${deeper} Offloading passengers is not something this system will do implicitly.`,
+        { subject },
+      ),
+    );
+  } else if (current && totalShort > 0) {
+    builder.add(
+      warning(
+        "AIRCRAFT_CAPACITY_BELOW_SOLD",
+        `Still ${totalShort} passengers more than seats`,
+        `${sector.flightNumber} has ${totalSold} seats sold; ${aircraft.registration} has ${aircraft.seatCapacity}, and ${current.registration} has ${currentCapacity} now. The change carries the shortfall over without adding to it, and those passengers still need moving to another cabin or flight.`,
         { subject },
       ),
     );
@@ -288,25 +343,88 @@ export function evaluateAircraftAssignment(
   // seat does not seat an economy passenger (decision 50), so the total above
   // can pass while a cabin cannot take its passengers. And how many people to
   // move out of which cabin is the number an operator acts on.
-  for (const cabin of cabinsFrontToBack(sector.soldByCabin)) {
+  for (const cabin of changesAirframe ? cabinsFrontToBack(sector.soldByCabin) : []) {
     const sold = sector.soldByCabin[cabin] ?? 0;
     const seats = aircraft.seatsByCabin[cabin] ?? 0;
     if (sold <= seats) continue;
 
     const name = cabinName(cabin);
     const shortfall = sold - seats;
+    const shortNow = current ? Math.max(0, sold - (current.seatsByCabin[cabin] ?? 0)) : 0;
     const against =
       seats === 0
         ? `${aircraft.registration} has no ${name.toLowerCase()} cabin, and ${sector.flightNumber} has ${sold} seats sold in ${name.toLowerCase()}.`
         : `${aircraft.registration} has ${seats} ${name.toLowerCase()} seats against ${sold} sold on ${sector.flightNumber}, ${shortfall} short.`;
-    builder.add(
-      blocking(
-        "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
-        `${name}: ${shortfall} passengers more than seats`,
-        `${against} Those passengers need moving to another cabin or flight before this change can stand.`,
-        { subject },
-      ),
-    );
+
+    if (shortfall > shortNow) {
+      const deeper =
+        current && shortNow > 0
+          ? ` ${current.registration} is ${shortNow} short there already.`
+          : "";
+      builder.add(
+        blocking(
+          "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
+          `${name}: ${shortfall} passengers more than seats`,
+          `${against}${deeper} Those passengers need moving to another cabin or flight before this change can stand.`,
+          { subject },
+        ),
+      );
+    } else if (current) {
+      builder.add(
+        warning(
+          "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
+          `${name}: still ${shortfall} passengers more than seats`,
+          `${against} ${current.registration} is ${shortNow} short there now, so the change carries the shortfall over without adding to it. Those passengers still need moving to another cabin or flight.`,
+          { subject },
+        ),
+      );
+    }
+  }
+
+  // --- Where does everyone sit? --------------------------------------------
+  // Seats follow their label, within the cabin booked (decision 50). Nobody is
+  // moved to a seat they did not choose: whoever the new airframe cannot seat
+  // keeps their seat number and is named, and re-seating them is a decision of
+  // its own. A block follows its label the same way, or is lifted.
+  const seated = seatChangeOnto(aircraft, sector, context);
+  if (seated) {
+    const flight = resourceRef("flight", sector.flightId, sector.flightNumber);
+    const unseated = seated.unseated.length;
+    if (unseated > 0) {
+      builder.add(
+        warning(
+          "SEAT_ASSIGNMENTS_ORPHANED",
+          `${counted(unseated, "passenger")} on ${sector.flightNumber} to re-seat`,
+          describeUnseated(aircraft.registration, seated.unseated),
+          { subject: flight, related: [subject] },
+        ),
+      );
+      const keeping = seated.seated.length;
+      builder.expect(
+        consequence(
+          "seat_assignments_cleared",
+          `${counted(unseated, "passenger")} on ${sector.flightNumber} ${losesSeats(unseated)}${
+            keeping > 0
+              ? `; ${keeping} ${keeping === 1 ? "keeps" : "keep"} the same seat on ${aircraft.registration}`
+              : ""
+          }`,
+          { count: unseated, related: [flight] },
+        ),
+      );
+    }
+
+    const lifted = seated.blocksLifted;
+    if (lifted.length > 0) {
+      builder.expect(
+        consequence(
+          "seat_blocks_lifted",
+          `${counted(lifted.length, "seat block")} on ${sector.flightNumber} ${lifted.length === 1 ? "is" : "are"} lifted, with no seat to stand on: ${listed(
+            lifted.map((block) => block.seatLabel),
+          )}`,
+          { count: lifted.length, related: [flight] },
+        ),
+      );
+    }
   }
 
   // --- Is it the type the schedule was planned on? -------------------------
@@ -498,6 +616,80 @@ function cabinsFrontToBack(byCabin: Readonly<Record<string, number>>): string[] 
   const rank = (cabin: string) =>
     isCabinClass(cabin) ? CABIN_CLASSES.indexOf(cabin) : CABIN_CLASSES.length;
   return Object.keys(byCabin).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function seatTotal(seatsByCabin: Readonly<Record<string, number>>): number {
+  return Object.values(seatsByCabin).reduce((sum, seats) => sum + seats, 0);
+}
+
+/**
+ * The seats on the sector carried onto the candidate, or null when there is
+ * nothing to carry: no seating given, or the airframe is the one already
+ * flying it, whose seats stay as they are.
+ */
+function seatChangeOnto(
+  aircraft: CandidateAircraft,
+  sector: SectorToFly,
+  context: AssignAircraftContext,
+): SeatChange | null {
+  if (!sector.seating || !context.layout) return null;
+  if (sector.currentAircraft?.id === aircraft.id) return null;
+  return seatChange(sector.seating, context.layout, Boolean(sector.currentAircraft));
+}
+
+/** "lose their seats and keep their seat numbers", agreeing with how many. */
+function losesSeats(count: number): string {
+  return count === 1
+    ? "loses their seat and keeps their seat number"
+    : "lose their seats and keep their seat numbers";
+}
+
+/** The labels of a group, as a sentence: the first few, and how many more. */
+function someLabels(labels: readonly string[], shown = 6): string {
+  if (labels.length <= shown) return listed(labels);
+  return `${labels.slice(0, shown).join(", ")} and ${labels.length - shown} more`;
+}
+
+/** Why each passenger has no seat, grouped by reason, and who has checked in for theirs. */
+function describeUnseated(
+  registration: string,
+  unseated: readonly UnseatedPassenger[],
+): string {
+  const labels = (reason: UnseatedPassenger["reason"]) =>
+    unseated
+      .filter((passenger) => passenger.reason === reason)
+      .map((passenger) => passenger.seatLabel);
+
+  const reasons = [
+    [labels("cabin_changed"), `In another cabin on ${registration}`],
+    [labels("missing"), `Not on ${registration} at all`],
+    [labels("unserviceable"), `Unserviceable on ${registration}`],
+    [labels("taken"), "Taken by a passenger ahead of them"],
+  ] as const;
+  const why = reasons
+    .filter(([group]) => group.length > 0)
+    .map(([group, reason]) => `${reason}: ${someLabels(group)}.`);
+
+  const checkedIn = unseated.filter((passenger) => passenger.checkedIn).length;
+  const boarding =
+    checkedIn === 0
+      ? []
+      : checkedIn === unseated.length
+        ? [
+            unseated.length === 1
+              ? "They have checked in, with the seat on a boarding pass."
+              : "All of them have checked in, with the seat on a boarding pass.",
+          ]
+        : [
+            `${checkedIn} of them ${checkedIn === 1 ? "has" : "have"} checked in, with the seat on a boarding pass.`,
+          ];
+
+  return [
+    `${registration} has no seat for them at the seat numbers they hold.`,
+    ...why,
+    ...boarding,
+    "They stay booked and keep their seat numbers until someone re-seats them.",
+  ].join(" ");
 }
 
 function describeCabins(seatsByCabin: Readonly<Record<string, number>>): string {

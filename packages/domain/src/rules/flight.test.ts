@@ -440,6 +440,58 @@ describe("evaluateReleaseAircraft", () => {
     );
     expect(isBlocking(evaluation.findings)).toBe(true);
   });
+
+  it("takes the seats off with the airframe and keeps their numbers for the next", () => {
+    const seated = (couponId: string, seatLabel: string, seatId: string | null) => ({
+      couponId,
+      seatLabel,
+      seatId,
+      cabinClass: "economy" as const,
+      status: "confirmed" as const,
+    });
+    const evaluation = evaluateReleaseAircraft(flight(), {
+      now: NOW,
+      seating: {
+        holders: [
+          seated("c1", "12A", "seat-12A"),
+          seated("c2", "12B", "seat-12B"),
+          // Left without a seat by an earlier change: nothing more to lose.
+          seated("c3", "25F", null),
+        ],
+        blocks: [
+          {
+            blockId: "b1",
+            seatLabel: "14C",
+            reason: "Broken tray table",
+            blockedById: null,
+            blockedAt: NOW,
+            cabinClass: "economy",
+          },
+        ],
+      },
+    });
+
+    // Consequences, not warnings: the release is already acknowledged once.
+    expect(warningCodes(evaluation.findings)).toEqual(["FLIGHT_NO_AIRCRAFT_ASSIGNED"]);
+    const cleared = evaluation.consequences.find(
+      (item) => item.kind === "seat_assignments_cleared",
+    );
+    expect(cleared?.count).toBe(2);
+    expect(cleared?.summary).toContain("keep their seat numbers for the next one");
+    const lifted = evaluation.consequences.find((item) => item.kind === "seat_blocks_lifted");
+    expect(lifted?.count).toBe(1);
+    expect(lifted?.summary).toContain("14C");
+  });
+
+  it("says nothing about seats on a flight nobody sits on", () => {
+    const evaluation = evaluateReleaseAircraft(flight(), {
+      now: NOW,
+      seating: { holders: [], blocks: [] },
+    });
+    const kinds = evaluation.consequences.map((item) => item.kind);
+    expect(kinds).not.toContain("seat_assignments_cleared");
+    expect(kinds).not.toContain("seat_blocks_lifted");
+  });
 });
 
 describe("evaluateDeleteFlight", () => {

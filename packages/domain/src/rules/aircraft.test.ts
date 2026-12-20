@@ -8,7 +8,9 @@ import {
   type CandidateAircraft,
   type SectorToFly,
 } from "./aircraft.ts";
-import { isBlocking } from "@airsoko/contracts";
+import { isBlocking, type CabinClass, type CouponStatus } from "@airsoko/contracts";
+import { decide } from "../intent.ts";
+import type { FlightSeating, LayoutSeat, SeatBlockFacts, SeatHolder } from "../inventory.ts";
 
 const BEG = { latitude: 44.8184, longitude: 20.3091 };
 const VIE = { latitude: 48.1103, longitude: 16.5697 };
@@ -417,6 +419,301 @@ describe("aircraft assignment", () => {
   });
 });
 
+// --- Capacity against the airframe on the sector now ------------------------
+
+/** The A320 flying the sector today. */
+const FLYING_NOW = {
+  id: "55555555-5555-5555-8555-555555555555",
+  registration: "YU-APF",
+  seatsByCabin: { business: 16, economy: 132 },
+};
+
+/** The next size down: an A319. */
+function a319(overrides: Partial<CandidateAircraft> = {}): CandidateAircraft {
+  return narrowBody({
+    id: "66666666-6666-5666-8666-666666666666",
+    registration: "YU-APB",
+    typeCode: "A319",
+    seatCapacity: 126,
+    seatsByCabin: { business: 12, economy: 114 },
+    ...overrides,
+  });
+}
+
+const findingsOf = (
+  evaluation: { findings: { code: string; severity: string }[] },
+  code: string,
+) => evaluation.findings.filter((finding) => finding.code === code);
+
+describe("capacity against the airframe flying the sector now", () => {
+  it("warns rather than refuses when a tail the same size carries an oversale over", () => {
+    // Two passengers more than an A320 seats in economy, onto another A320.
+    const result = evaluateAircraftAssignment(
+      narrowBody(),
+      sector({ soldByCabin: { business: 16, economy: 134 }, currentAircraft: FLYING_NOW }),
+      context(),
+    );
+
+    expect(isBlocking(result.findings)).toBe(false);
+    const total = findingsOf(result, "AIRCRAFT_CAPACITY_BELOW_SOLD");
+    expect(total.map((finding) => finding.severity)).toEqual(["warning"]);
+    expect(result.findings.find((f) => f.code === "AIRCRAFT_CAPACITY_BELOW_SOLD")?.title).toBe(
+      "Still 2 passengers more than seats",
+    );
+
+    const cabin = result.findings.find((f) => f.code === "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD");
+    expect(cabin?.severity).toBe("warning");
+    expect(cabin?.title).toBe("Economy: still 2 passengers more than seats");
+    expect(cabin?.detail).toContain("YU-APE has 132 economy seats against 134 sold on SO200");
+    expect(cabin?.detail).toContain("YU-APF is 2 short there now");
+    // Carried over is still a decision somebody signs for.
+    expect(
+      decide("flight.assign_aircraft", result, { acknowledgedWarnings: [] }).preview
+        .requiresAcknowledgement,
+    ).toEqual(["AIRCRAFT_CAPACITY_BELOW_SOLD", "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD"]);
+  });
+
+  it("refuses a change that makes a shortfall the flight already has deeper", () => {
+    const result = evaluateAircraftAssignment(
+      a319(),
+      sector({ soldByCabin: { business: 16, economy: 134 }, currentAircraft: FLYING_NOW }),
+      context(),
+    );
+
+    const total = result.findings.find((f) => f.code === "AIRCRAFT_CAPACITY_BELOW_SOLD");
+    expect(total?.severity).toBe("blocking");
+    expect(total?.title).toBe("24 passengers more than seats");
+    expect(total?.detail).toContain("YU-APF has 148, 2 short already");
+
+    const cabins = result.findings.filter(
+      (f) => f.code === "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
+    );
+    expect(cabins.map((f) => [f.severity, f.title])).toEqual([
+      ["blocking", "Business: 4 passengers more than seats"],
+      ["blocking", "Economy: 20 passengers more than seats"],
+    ]);
+    // Business was full, not short: nothing to say it was short already.
+    expect(cabins[0]?.detail).not.toContain("already");
+    expect(cabins[1]?.detail).toContain("YU-APF is 2 short there already");
+  });
+
+  it("judges each cabin on its own: one carried over, another made short", () => {
+    // Business is two over on the A320 and stays two over; economy fits the
+    // A320 and not the candidate.
+    const result = evaluateAircraftAssignment(
+      narrowBody({ seatCapacity: 134, seatsByCabin: { business: 16, economy: 118 } }),
+      sector({ soldByCabin: { business: 18, economy: 120 }, currentAircraft: FLYING_NOW }),
+      context(),
+    );
+
+    const cabins = result.findings.filter(
+      (f) => f.code === "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD",
+    );
+    expect(cabins.map((f) => [f.severity, f.title])).toEqual([
+      ["warning", "Business: still 2 passengers more than seats"],
+      ["blocking", "Economy: 2 passengers more than seats"],
+    ]);
+    expect(isBlocking(result.findings)).toBe(true);
+  });
+
+  it("has nothing to carry over on a flight with no airframe", () => {
+    // Otherwise releasing the tail and assigning a smaller one would be a way
+    // round the refusal.
+    const result = evaluateAircraftAssignment(
+      narrowBody(),
+      sector({ soldByCabin: { business: 16, economy: 134 }, currentAircraft: null }),
+      context(),
+    );
+    const cabin = result.findings.find((f) => f.code === "AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD");
+    expect(cabin?.severity).toBe("blocking");
+    expect(cabin?.title).toBe("Economy: 2 passengers more than seats");
+  });
+
+  it("says nothing about seats sold when the airframe already flies the sector", () => {
+    // Offered again to carry it onto the return leg: this sector's seats do
+    // not change.
+    const result = evaluateAircraftAssignment(
+      narrowBody(),
+      sector({
+        soldByCabin: { business: 16, economy: 134 },
+        currentAircraft: { ...FLYING_NOW, id: narrowBody().id, registration: "YU-APE" },
+      }),
+      context(),
+    );
+    expect(codes(result)).not.toContain("AIRCRAFT_CAPACITY_BELOW_SOLD");
+    expect(codes(result)).not.toContain("AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD");
+  });
+});
+
+// --- Seats on an aircraft change --------------------------------------------
+
+/** Physical seats, cabin by cabin: [cabin, first row, last row, letters]. */
+function layout(
+  tail: string,
+  cabins: readonly (readonly [CabinClass, number, number, string])[],
+): LayoutSeat[] {
+  return cabins.flatMap(([cabinClass, from, to, letters]) => {
+    const seats: LayoutSeat[] = [];
+    for (let row = from; row <= to; row += 1) {
+      for (const letter of letters) {
+        seats.push({
+          seatId: `${tail}-${row}${letter}`,
+          label: `${row}${letter}`,
+          row,
+          letter,
+          cabinClass,
+          isWindow: false,
+          isAisle: false,
+          isExitRow: false,
+          isExtraLegroom: false,
+          isServiceable: true,
+        });
+      }
+    }
+    return seats;
+  });
+}
+
+// Row 4 is business on the A320 and economy on the A319, which ends at row 22.
+const A319_SEATS = layout("a319", [
+  ["business", 1, 3, "ACDF"],
+  ["economy", 4, 22, "ABCDEF"],
+]);
+
+function holder(
+  couponId: string,
+  seatLabel: string,
+  cabinClass: CabinClass,
+  status: CouponStatus = "confirmed",
+): SeatHolder {
+  return { couponId, seatLabel, cabinClass, status, seatId: `a320-${seatLabel}` };
+}
+
+function seatBlock(blockId: string, seatLabel: string, cabinClass: CabinClass): SeatBlockFacts {
+  return {
+    blockId,
+    seatLabel,
+    reason: "Held for operational use",
+    blockedById: null,
+    blockedAt: "2026-08-29T08:00:00.000Z",
+    cabinClass,
+  };
+}
+
+/** SO200 on the A320, with these passengers and blocks in seats. */
+function seatedSector(seating: FlightSeating, overrides: Partial<SectorToFly> = {}) {
+  return sector({ soldByCabin: {}, currentAircraft: FLYING_NOW, seating, ...overrides });
+}
+
+describe("carrying the seats onto another airframe", () => {
+  const seating: FlightSeating = {
+    holders: [
+      holder("c1", "2C", "business"),
+      holder("c2", "4A", "business", "checked_in"),
+      holder("c3", "12D", "economy"),
+      holder("c4", "25F", "economy", "held"),
+    ],
+    blocks: [seatBlock("b1", "3D", "business"), seatBlock("b2", "26A", "economy")],
+  };
+
+  it("names the passengers the new airframe cannot seat, by seat number and reason", () => {
+    const result = evaluateAircraftAssignment(
+      a319(),
+      seatedSector(seating),
+      context({ layout: A319_SEATS }),
+    );
+
+    const orphaned = result.findings.filter((f) => f.code === "SEAT_ASSIGNMENTS_ORPHANED");
+    expect(orphaned).toHaveLength(1);
+    const [finding] = orphaned;
+    expect(finding?.severity).toBe("warning");
+    expect(finding?.title).toBe("2 passengers on SO200 to re-seat");
+    // About the flight, so the alert it becomes opens the flight.
+    expect(finding?.subject).toEqual({
+      kind: "flight",
+      id: "22222222-2222-5222-8222-222222222222",
+      label: "SO200",
+    });
+    expect(finding?.detail).toContain("In another cabin on YU-APB: 4A.");
+    expect(finding?.detail).toContain("Not on YU-APB at all: 25F.");
+    expect(finding?.detail).toContain("1 of them has checked in");
+    expect(finding?.detail).toContain("keep their seat numbers");
+
+    const cleared = result.consequences.find((c) => c.kind === "seat_assignments_cleared");
+    expect(cleared?.count).toBe(2);
+    expect(cleared?.summary).toContain("2 keep the same seat on YU-APB");
+
+    const lifted = result.consequences.find((c) => c.kind === "seat_blocks_lifted");
+    expect(lifted?.count).toBe(1);
+    expect(lifted?.summary).toContain("26A");
+  });
+
+  it("keeps quiet about seats when everybody keeps theirs", () => {
+    const result = evaluateAircraftAssignment(
+      a319(),
+      seatedSector({
+        holders: [holder("c1", "2C", "business"), holder("c3", "12D", "economy")],
+        blocks: [],
+      }),
+      context({ layout: A319_SEATS }),
+    );
+    expect(codes(result)).not.toContain("SEAT_ASSIGNMENTS_ORPHANED");
+    expect(result.consequences.map((c) => c.kind)).not.toContain("seat_assignments_cleared");
+    expect(result.consequences.map((c) => c.kind)).not.toContain("seat_blocks_lifted");
+  });
+
+  it("does not name a passenger an earlier change already left without a seat", () => {
+    const waiting = { ...holder("c4", "25F", "economy"), seatId: null };
+    const result = evaluateAircraftAssignment(
+      a319(),
+      seatedSector({ holders: [waiting], blocks: [] }),
+      context({ layout: A319_SEATS }),
+    );
+    expect(codes(result)).not.toContain("SEAT_ASSIGNMENTS_ORPHANED");
+  });
+
+  it("counts a seat number held on a flight with no airframe as a seat to lose", () => {
+    // Released earlier: the passenger holds 25F and sits nowhere yet.
+    const pending = { ...holder("c4", "25F", "economy"), seatId: null };
+    const result = evaluateAircraftAssignment(
+      a319(),
+      seatedSector({ holders: [pending], blocks: [] }, { currentAircraft: null }),
+      context({ layout: A319_SEATS }),
+    );
+    expect(result.findings.find((f) => f.code === "SEAT_ASSIGNMENTS_ORPHANED")?.title).toBe(
+      "1 passenger on SO200 to re-seat",
+    );
+  });
+
+  it("names the first few seat numbers, then how many more", () => {
+    const back = layout("a320", [["economy", 23, 26, "ABCDEF"]]).map((seat) =>
+      holder(`c-${seat.label}`, seat.label, "economy"),
+    );
+    const result = evaluateAircraftAssignment(
+      a319(),
+      seatedSector({ holders: back, blocks: [] }),
+      context({ layout: A319_SEATS }),
+    );
+    const finding = result.findings.find((f) => f.code === "SEAT_ASSIGNMENTS_ORPHANED");
+    expect(finding?.title).toBe("24 passengers on SO200 to re-seat");
+    expect(finding?.detail).toContain(
+      "Not on YU-APB at all: 23A, 23B, 23C, 23D, 23E, 23F and 18 more.",
+    );
+  });
+
+  it("says nothing about seats when the airframe does not change, or none are given", () => {
+    const same = evaluateAircraftAssignment(
+      a319(),
+      seatedSector(seating, { currentAircraft: { ...FLYING_NOW, id: a319().id } }),
+      context({ layout: A319_SEATS }),
+    );
+    expect(codes(same)).not.toContain("SEAT_ASSIGNMENTS_ORPHANED");
+
+    const unknown = evaluateAircraftAssignment(a319(), seatedSector(seating), context());
+    expect(codes(unknown)).not.toContain("SEAT_ASSIGNMENTS_ORPHANED");
+  });
+});
+
 describe("withdrawing an aircraft", () => {
   it("says nothing when the airframe flies nothing", () => {
     const result = evaluateWithdrawAircraft(
@@ -685,6 +982,28 @@ describe("carrying the airframe onto the return leg", () => {
       "SO200 is planned on a AT76",
       "SO201 is planned on a AT76",
     ]);
+  });
+
+  it("names the passengers to re-seat on each leg, by flight", () => {
+    const seating: FlightSeating = {
+      holders: [holder("c1", "25F", "economy")],
+      blocks: [],
+    };
+    const { outbound, returnLeg } = turn(
+      sector({ currentAircraft: FLYING_NOW, seating }),
+      returning({ currentAircraft: FLYING_NOW, seating }),
+    );
+    const result = evaluateRotationAssignment(
+      a319(),
+      { ...outbound, context: { ...outbound.context, layout: A319_SEATS } },
+      { ...returnLeg, context: { ...returnLeg.context, layout: A319_SEATS } },
+    );
+
+    expect(
+      result.findings
+        .filter((finding) => finding.code === "SEAT_ASSIGNMENTS_ORPHANED")
+        .map((finding) => finding.title),
+    ).toEqual(["1 passenger on SO200 to re-seat", "1 passenger on SO201 to re-seat"]);
   });
 
   it("makes taking the return leg off another tail an acknowledgement", () => {

@@ -36,6 +36,7 @@ import {
   type UnavailabilityPeriod,
 } from "../crew.ts";
 import { effectiveArrival, effectiveDeparture, hasDeparted } from "../flights.ts";
+import { counted, listed } from "../format.ts";
 import { epochMs, intervalsOverlap } from "../time.ts";
 import type { OperationalPolicy } from "../policy.ts";
 
@@ -144,15 +145,6 @@ function stamp(instant: Instant): string {
 
 function article(word: string): string {
   return /^[AEIOU]/i.test(word) ? "an" : "a";
-}
-
-function listed(items: readonly string[]): string {
-  if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
-}
-
-function counted(count: number, singular: string, plural = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : plural}`;
 }
 
 function periodSpan(period: { startsOn: LocalDate; endsOn: LocalDate }): string {

@@ -8,6 +8,7 @@ import {
   isSold,
   plannedTypeLayout,
   remapSeats,
+  seatChange,
   seatMap,
   seatsOffSale,
   soldByCabin,
@@ -17,6 +18,7 @@ import {
   type FlightCapacity,
   type LayoutSeat,
   type SeatBlockFacts,
+  type SeatHolder,
   type SeatedCoupon,
 } from "./inventory.ts";
 
@@ -662,6 +664,117 @@ describe("remapSeats", () => {
     // The block placed first keeps the seat.
     expect(forward.blocksKept).toEqual([
       { blockId: "b2", seatLabel: "11B", seatId: "a319-11B" },
+    ]);
+  });
+});
+
+describe("seatChange", () => {
+  /** A passenger in `seatLabel` on the A320, or owed it where `seatId` is null. */
+  function holder(
+    couponId: string,
+    seatLabel: string,
+    cabinClass: CabinClass,
+    options: { status?: CouponStatus; seatId?: string | null } = {},
+  ): SeatHolder {
+    return {
+      ...coupon(couponId, seatLabel, cabinClass, options.status),
+      seatId: options.seatId === undefined ? `a320-${seatLabel}` : options.seatId,
+    };
+  }
+
+  it("moves each passenger onto the seat with their label, and clears the rest with the label kept", () => {
+    const change = seatChange(
+      {
+        holders: [
+          holder("c1", "2C", "business"),
+          holder("c2", "4A", "business", { status: "checked_in" }),
+          holder("c3", "12D", "economy"),
+          holder("c4", "25F", "economy", { status: "held" }),
+        ],
+        blocks: [],
+      },
+      A319_SEATS,
+      true,
+    );
+
+    expect(change.seated).toEqual([
+      { couponId: "c1", seatLabel: "2C", seatId: "a319-2C" },
+      { couponId: "c3", seatLabel: "12D", seatId: "a319-12D" },
+    ]);
+    // Row 4 is economy on the A319, and it has no row 25.
+    expect(change.unseated).toEqual([
+      {
+        couponId: "c2",
+        seatLabel: "4A",
+        cabinClass: "business",
+        reason: "cabin_changed",
+        checkedIn: true,
+      },
+      {
+        couponId: "c4",
+        seatLabel: "25F",
+        cabinClass: "economy",
+        reason: "missing",
+        checkedIn: false,
+      },
+    ]);
+    expect(change.reseated).toBe(0);
+    expect(change.stillUnseated).toBe(0);
+  });
+
+  it("does not count a passenger already waiting for a seat as losing one", () => {
+    // Left without a seat by an earlier change: 25F on an A319. Moving to an
+    // A320 gives them 25F back; moving to another A319 leaves them waiting.
+    const waiting = holder("c4", "25F", "economy", { seatId: null });
+
+    const back = seatChange({ holders: [waiting], blocks: [] }, A320_SEATS, true);
+    expect(back.seated).toEqual([{ couponId: "c4", seatLabel: "25F", seatId: "a320-25F" }]);
+    expect(back.reseated).toBe(1);
+    expect(back.unseated).toEqual([]);
+
+    const still = seatChange({ holders: [waiting], blocks: [] }, A319_SEATS, true);
+    expect(still.unseated).toEqual([]);
+    expect(still.stillUnseated).toBe(1);
+  });
+
+  it("counts every label it cannot honour as a lost seat on a flight with no airframe", () => {
+    // Released: nobody sits anywhere, and the label is the seat they are owed.
+    const change = seatChange(
+      {
+        holders: [
+          holder("c1", "2C", "business", { seatId: null }),
+          holder("c4", "25F", "economy", { seatId: null }),
+        ],
+        blocks: [],
+      },
+      A319_SEATS,
+      false,
+    );
+
+    expect(change.seated).toEqual([{ couponId: "c1", seatLabel: "2C", seatId: "a319-2C" }]);
+    expect(change.unseated.map((passenger) => passenger.seatLabel)).toEqual(["25F"]);
+    expect(change.reseated).toBe(0);
+    expect(change.stillUnseated).toBe(0);
+  });
+
+  it("moves each block to the seat with its label, and lifts the ones with none", () => {
+    const change = seatChange(
+      {
+        holders: [],
+        blocks: [
+          block("b1", "3D", { cabinClass: "business" }),
+          block("b2", "4C", { cabinClass: "business" }),
+          block("b3", "26A", { cabinClass: "economy" }),
+        ],
+      },
+      A319_SEATS,
+      true,
+    );
+
+    expect(change.blocksMoved).toEqual([{ blockId: "b1", seatLabel: "3D", seatId: "a319-3D" }]);
+    expect(change.blocksLifted).toEqual([
+      { blockId: "b2", seatLabel: "4C", reason: "cabin_changed" },
+      { blockId: "b3", seatLabel: "26A", reason: "missing" },
     ]);
   });
 });
