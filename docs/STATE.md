@@ -382,11 +382,12 @@ season shortened by an edit survived a reseed; and `z.coerce.boolean()` read the
 
 PNR and passenger administration; cabins and fare products; seat inventory and
 assignments; capacity propagation after an aircraft change. The inventory model and
-kernel are in (decision 50), and Scenario F's refusal is claimed (see **Since Phase 5:
-Scenario F's refusal is claimed** below). The gate closes when an authorised action
-can move passengers to another cabin or flight and the swap then stands: one `fixme`
-in `pending-scenarios.api.spec.ts`, which task 6 claims. The flight page's passenger
-panel and the live drawer's passenger load are waiting on seeded bookings.
+kernel are in (decision 50), Scenario F's refusal is claimed, and an aircraft change
+carries the seats (decision 51; see the two **Since Phase 5** sections below). The gate
+closes when an authorised action can move passengers to another cabin or flight and the
+swap then stands: one `fixme` in `pending-scenarios.api.spec.ts`, which task 6 claims.
+The flight page's passenger panel and the live drawer's passenger load are waiting on
+seeded bookings.
 
 ## Open questions
 
@@ -394,6 +395,44 @@ None blocking. Phase 4 settled transport on authenticated polling and bundled
 offline land. A real tile source and a real telemetry adapter remain optional.
 Whether positioning (deadhead) sectors should be modelled is open; nothing in the
 brief asks for it, and the rules already say where it would be needed.
+
+---
+
+## Since Phase 5: an aircraft change carries the seats
+
+Phase 6's task 2. Changing a flight's airframe now takes its passengers' seats with it, and
+the capacity rule judges the change against the airframe flying the sector now (decision 51).
+
+- **A shortfall is judged against today.** A change that leaves more passengers without a
+  seat than now is refused, cabin by cabin and in total, as before. One that leaves no more
+  carries over a shortfall the flight already has, and is a warning under the same codes:
+  "Economy: still 2 passengers more than seats". So a flight sold two past its A320 can
+  take another A320, and still cannot take an A319. A flight with no airframe has nothing
+  to carry over, so releasing a tail is no way round the refusal.
+- **Seats move by number.** Each passenger sits in the seat with their seat number on the
+  new airframe, in the cabin they booked. Whoever it has no such seat for keeps the number
+  and loses the seat, and the review names them first: "27 passengers on SO9800 to
+  re-seat", with the seat numbers by reason (4A to 4F are economy on an A319, which has no
+  row 23) and never a name. Acknowledged, that warning stays in the alert feed as the
+  re-seating alert. Blocks move the same way, or are lifted where there is no seat.
+- **Releasing keeps the numbers.** Taking the airframe off clears every seat and keeps each
+  passenger's number, and the blocks are lifted. The same airframe back seats everyone in
+  the seat they had.
+- **Both legs, one lock.** Carried onto the return leg, both legs' seats move and each leg
+  names its own passengers. The assignment and the release lock the flights, then their
+  passengers, before reading anything, in id order as a crew change does (decision 46).
+  Each leg's audit entry records the seats kept, cleared, moved and lifted, by seat number.
+
+Four acceptance tests in `aircraft-change-seats.api.spec.ts` prove it on the private
+fixture, which can now sell within the smaller airframe from the back of each cabin, sell
+past its own, and copy the return leg. Where each passenger should end up is worked out in
+the test from the seat rows, not by the kernel. `npm run verify` passes with 392 unit tests,
+and the acceptance run passes 146 with 5 skipped: Scenario B's two, Scenario F's
+resolution, and Scenario G's two stubs.
+
+**Still open.** Re-seating a passenger is task 6's, with the seat map's other operations.
+Coupons and blocks are not recorded as seed data, so seeded bookings (task 3) have to carry
+seats through a replayed aircraft change.
 
 ---
 
@@ -428,9 +467,9 @@ rather than corrupting inventory. The refusal now passes at the API, in
 
 **Still open.** Moving passengers is the resolution (decided 14 December), and nothing can
 move a passenger yet. Task 6 builds the cabin change and the rebooking and claims the last
-Scenario F test. That test also needs task 2's seat remap, so the swap that follows keeps
-each passenger on the seat with their label or names who has none. The browser half of
-Scenario F is task 6's as well.
+Scenario F test. Task 2's seat remap is in (see above), so the swap that follows keeps each
+passenger on the seat with their label or names who has none. The browser half of Scenario
+F is task 6's as well.
 
 ---
 

@@ -39,10 +39,14 @@ import {
   shiftEstimates,
   resourceRef,
   zonedTimeToInstant,
+  seatChange,
   type AssignAircraftContext,
   type CandidateAircraft,
   type Evaluation,
   type ExistingCommitment,
+  type FlightSeating,
+  type LayoutSeat,
+  type SeatChange,
   type SectorToFly,
 } from "@airsoko/domain";
 import { db, type Executor } from "../../db/client.ts";
@@ -71,7 +75,15 @@ import {
 } from "../../flights/state.ts";
 import { loadFleet } from "../../fleet/state.ts";
 import { loadCrewFit } from "../../crew/state.ts";
-import { loadBookingCounts, loadSoldByCabin } from "../../bookings/state.ts";
+import {
+  applySeatChange,
+  loadBookingCounts,
+  loadFlightSeating,
+  loadLayoutSeatsByAircraft,
+  loadSoldByCabin,
+  lockForSeatChange,
+  releaseSeats,
+} from "../../bookings/state.ts";
 import { actorOf, requireAuth, requirePermission } from "../auth.ts";
 import { ApiProblem, notFound, pathParam } from "../errors.ts";
 import { runIntent, type IntentResult } from "../../pipeline/runIntent.ts";
@@ -662,6 +674,25 @@ flightsRouter.post(
     const route = await loadRouteEndpoints(flight.routeId);
     if (!route) throw notFound(`Route ${flight.routeId}`);
 
+    /**
+     * Hold the flight, and the return leg the change may reach, with the
+     * passengers on both, before anything about them is read. Seats move with
+     * the airframe, so a passenger seated or moved between the review and the
+     * write would be written back as they were (decision 51). Taken in the
+     * review as well as the write, as a crew change does (decision 46).
+     */
+    const lockRotation = async (tx: Executor) => {
+      const leg = input.includeReturnLeg ? await loadReturnLeg(flight, tx) : null;
+      await lockForSeatChange(tx, [id, ...(leg ? [leg.id] : [])]);
+    };
+
+    /** The flight as the lock holds it, not as it was before the transaction began. */
+    const lockedFlight = async (tx: Executor) => {
+      const current = await loadFlightFacts(id, tx);
+      if (!current) throw notFound(`Flight ${id}`);
+      return current;
+    };
+
     // Releasing is the mirror image and has its own rule -- not "assigning
     // nothing", which would have to answer questions about an aircraft that
     // does not exist.
@@ -669,11 +700,20 @@ flightsRouter.post(
       // The return leg comes off with it, when it is the same airframe on
       // both: a rotation released by halves leaves an aeroplane booked to
       // bring home a service it no longer takes out.
-      const releasedFrom = async (tx: Executor) => {
-        if (!input.includeReturnLeg) return null;
-        const leg = await loadReturnLeg(flight, tx);
-        return leg && leg.aircraftId === flight.aircraftId ? leg : null;
+      const read = async (tx: Executor) => {
+        await lockRotation(tx);
+        const current = await lockedFlight(tx);
+        const found = input.includeReturnLeg ? await loadReturnLeg(flight, tx) : null;
+        const leg = found && found.aircraftId === current.aircraftId ? found : null;
+        // A seat is a seat on an airframe: the passengers in one lose it with
+        // the airframe, and keep its label for the next.
+        const seating = await loadFlightSeating([id, ...(leg ? [leg.id] : [])], tx);
+        const seatingOf = (flightId: string): FlightSeating =>
+          seating.get(flightId) ?? { holders: [], blocks: [] };
+        return { current, leg, seatingOf };
       };
+      // What the review read, under the lock the write then holds.
+      let locked: Awaited<ReturnType<typeof read>> | undefined;
 
       const outcome = await runIntent({
         intent: "flight.release_aircraft",
@@ -681,20 +721,21 @@ flightsRouter.post(
         options,
         now,
         evaluate: async (tx) => {
-          const evaluation = evaluateReleaseAircraft(flight, { now });
-          const leg = await releasedFrom(tx);
+          locked = await read(tx);
+          const { current, leg, seatingOf } = locked;
+          const evaluation = evaluateReleaseAircraft(current, { now, seating: seatingOf(id) });
           if (!leg) return evaluation;
           return new EvaluationBuilder()
             .merge(evaluation)
-            .merge(evaluateReleaseAircraft(leg, { now }))
+            .merge(evaluateReleaseAircraft(leg, { now, seating: seatingOf(leg.id) }))
             .build();
         },
         apply: async (tx) => {
-          const leg = await releasedFrom(tx);
+          const { current, leg, seatingOf } = locked ?? (await read(tx));
           const released = [
             {
               id,
-              flightNumber: flight.flightNumber,
+              flightNumber: current.flightNumber,
               pair: `${route.origin.iataCode}-${route.destination.iataCode}`,
             },
             ...(leg
@@ -707,21 +748,18 @@ flightsRouter.post(
                 ]
               : []),
           ];
+          const releasedIds = released.map((item) => item.id);
 
           await tx
             .update(flightInstances)
             .set({ aircraftId: null, updatedAt: now })
-            .where(
-              inArray(
-                flightInstances.id,
-                released.map((item) => item.id),
-              ),
-            );
+            .where(inArray(flightInstances.id, releasedIds));
+          await releaseSeats(tx, releasedIds, now);
 
           return {
             value: {
               id,
-              flightNumber: flight.flightNumber,
+              flightNumber: current.flightNumber,
               aircraft: null,
               returnLeg: leg
                 ? describeReturnLeg({ ...leg, aircraftId: null, aircraftRegistration: null })
@@ -730,14 +768,14 @@ flightsRouter.post(
             audit: released.map((item) => ({
               action: "flight.release_aircraft",
               resource: resourceRef("flight", item.id, item.flightNumber),
-              previousValue: { registration: flight.aircraftRegistration },
-              newValue: { registration: null },
+              previousValue: { registration: current.aircraftRegistration },
+              newValue: { registration: null, ...seatsReleased(seatingOf(item.id)) },
             })),
             alerts: released.map((item) => ({
               severity: "critical" as const,
               code: "FLIGHT_NO_AIRCRAFT_ASSIGNED",
               title: `${item.flightNumber} has no aircraft`,
-              detail: `${flight.aircraftRegistration} was released from ${item.flightNumber} ${item.pair}. The sector needs a replacement airframe.`,
+              detail: `${current.aircraftRegistration} was released from ${item.flightNumber} ${item.pair}. The sector needs a replacement airframe.`,
               resource: resourceRef("flight", item.id, item.flightNumber),
             })),
           };
@@ -758,23 +796,36 @@ flightsRouter.post(
       return leg && leg.aircraftId !== candidate.id ? leg : null;
     };
 
+    const read = async (tx: Executor) => {
+      await lockRotation(tx);
+      return { current: await lockedFlight(tx), leg: await carriedTo(tx) };
+    };
+    // What the review read, under the lock the write then holds.
+    let locked: Awaited<ReturnType<typeof read>> | undefined;
+
     const outcome = await runIntent({
       intent: "flight.assign_aircraft",
       actor,
       options,
       now,
       evaluate: async (tx) => {
-        const rotation = await loadRotationFacts(flight, route, [candidate.id], now, tx);
+        locked = await read(tx);
+        const rotation = await loadRotationFacts(
+          locked.current,
+          route,
+          [candidate.id],
+          now,
+          tx,
+        );
         const both = input.includeReturnLeg ? rotation.withReturnLeg(candidate) : null;
         return both ?? rotation.alone(candidate);
       },
       apply: async (tx) => {
-        const leg = await carriedTo(tx);
-        const displaced = leg?.aircraftRegistration ?? null;
+        const { current, leg } = locked ?? (await read(tx));
         // Only what actually changes is written, and only what is written is
         // audited: an unchanged outbound would otherwise leave a trail entry
         // claiming an assignment that had already happened.
-        const legs = [flight, ...(leg ? [leg] : [])].filter(
+        const legs = [current, ...(leg ? [leg] : [])].filter(
           (target) => target.aircraftId !== candidate.id,
         );
         if (legs.length === 0) {
@@ -783,9 +834,22 @@ flightsRouter.post(
           // should not report an assignment it did not make.
           throw new ApiProblem(
             "CONFLICT",
-            `${candidate.registration} already operates ${flight.flightNumber} and its return leg.`,
+            `${candidate.registration} already operates ${current.flightNumber} and its return leg.`,
           );
         }
+
+        // The seats go with the sector: each passenger onto the seat with
+        // their label on the new airframe, or off any seat with the label
+        // kept, from the same kernel and the same rows the review read.
+        const [seating, layouts] = await Promise.all([
+          loadFlightSeating(
+            legs.map((target) => target.id),
+            tx,
+          ),
+          loadLayoutSeatsByAircraft([candidate.id], tx),
+        ]);
+        const layout = layouts.get(candidate.id) ?? [];
+        const seatsMoved = new Map<string, SeatChange>();
 
         for (const target of legs) {
           await tx
@@ -804,6 +868,14 @@ flightsRouter.post(
               updatedAt: now,
             })
             .where(eq(flightInstances.id, target.id));
+
+          const change = seatChange(
+            seating.get(target.id) ?? { holders: [], blocks: [] },
+            layout,
+            target.aircraftId !== null,
+          );
+          await applySeatChange(tx, change, now);
+          seatsMoved.set(target.id, change);
         }
 
         const assigned = {
@@ -815,7 +887,7 @@ flightsRouter.post(
         return {
           value: {
             id,
-            flightNumber: flight.flightNumber,
+            flightNumber: current.flightNumber,
             aircraft: assigned,
             returnLeg: leg
               ? describeReturnLeg({
@@ -828,19 +900,19 @@ flightsRouter.post(
           audit: legs.map((target) => ({
             action: "flight.assign_aircraft",
             resource: resourceRef("flight", target.id, target.flightNumber),
-            previousValue: {
-              registration:
-                target.id === id ? flight.aircraftRegistration : (displaced ?? null),
-            },
+            previousValue: { registration: target.aircraftRegistration },
             newValue: {
               registration: candidate.registration,
               type: candidate.typeCode,
               // The layout, not a stored total: capacity is summed from it.
               seatsByCabin: candidate.seatsByCabin,
+              ...seatsCarried(seatsMoved.get(target.id)),
             },
           })),
-          // No alert: the return leg gains an airframe rather than losing one,
-          // and the tail that came off it simply has a free slot in its day.
+          // No alert of its own: the return leg gains an airframe rather than
+          // losing one, and the tail that came off it simply has a free slot in
+          // its day. Passengers left without a seat are a warning the operator
+          // acknowledged, and the pipeline carries that into the alert feed.
         };
       },
     });
@@ -1358,11 +1430,19 @@ function sectorToFly(
     flightNumber: string;
     scheduledDeparture: string;
     scheduledArrival: string;
+    aircraftId: string | null;
+    aircraftRegistration: string | null;
   },
   route: RouteEndpoints,
   plannedTypeCode: string | null,
-  /** Seats sold by cabin, as `loadSoldByCabin` counts them. */
-  soldByCabin: Readonly<Record<string, number>>,
+  inventory: {
+    /** Seats sold by cabin, as `loadSoldByCabin` counts them. */
+    soldByCabin: Readonly<Record<string, number>>;
+    /** Who and what holds a seat on the sector, as `loadFlightSeating` reads it. */
+    seating: FlightSeating;
+    /** Installed seats by cabin of each airframe on the sectors, as `loadSeatsByCabin` reads them. */
+    installed: ReadonlyMap<string, Record<string, number>>;
+  },
 ): SectorToFly {
   return {
     flightId: flight.id,
@@ -1373,8 +1453,16 @@ function sectorToFly(
     destination: route.destination,
     scheduledDeparture: flight.scheduledDeparture,
     scheduledArrival: flight.scheduledArrival,
-    soldByCabin,
+    soldByCabin: inventory.soldByCabin,
     ...(plannedTypeCode ? { plannedTypeCode } : {}),
+    currentAircraft: flight.aircraftId
+      ? {
+          id: flight.aircraftId,
+          registration: flight.aircraftRegistration ?? flight.aircraftId,
+          seatsByCabin: inventory.installed.get(flight.aircraftId) ?? {},
+        }
+      : null,
+    seating: inventory.seating,
   };
 }
 
@@ -1478,6 +1566,8 @@ async function loadRotationFacts(
     originAirportId: string;
     destinationAirportId: string;
     scheduleId: string | null;
+    aircraftId: string | null;
+    aircraftRegistration: string | null;
   },
   route: RouteEndpoints,
   aircraftIds: readonly string[],
@@ -1493,9 +1583,33 @@ async function loadRotationFacts(
     plannedTypeFor(flight.scheduleId),
   ]);
   // Both legs' seats in one read, since a tail carried onto the return leg
-  // has to seat the passengers on both.
-  const sold = await loadSoldByCabin(leg ? [flight.id, leg.id] : [flight.id], executor);
-  const sector = sectorToFly(flight, route, plannedTypeCode, sold.get(flight.id) ?? {});
+  // has to seat the passengers on both -- how many, and in which seats.
+  const flightIds = leg ? [flight.id, leg.id] : [flight.id];
+  const [sold, seating, installed] = await Promise.all([
+    loadSoldByCabin(flightIds, executor),
+    loadFlightSeating(flightIds, executor),
+    loadSeatsByCabin(
+      [flight.aircraftId, leg?.aircraftId].filter((id): id is string => Boolean(id)),
+      executor,
+    ),
+  ]);
+  const inventoryOf = (flightId: string) => ({
+    soldByCabin: sold.get(flightId) ?? {},
+    seating: seating.get(flightId) ?? { holders: [], blocks: [] },
+    installed,
+  });
+  const sector = sectorToFly(flight, route, plannedTypeCode, inventoryOf(flight.id));
+
+  // Every candidate's seats, but only when somebody or something on either
+  // leg holds one to carry over: an unsold flight's picker reads none.
+  const carriesSeats = [...seating.values()].some(
+    (each) => each.holders.length > 0 || each.blocks.length > 0,
+  );
+  const layouts = carriesSeats
+    ? await loadLayoutSeatsByAircraft(aircraftIds, executor)
+    : new Map<string, LayoutSeat[]>();
+  const layoutOf = (aircraftId: string) =>
+    carriesSeats ? { layout: layouts.get(aircraftId) ?? [] } : {};
 
   const alone = (candidate: CandidateAircraft) =>
     evaluateAircraftAssignment(candidate, sector, {
@@ -1503,6 +1617,7 @@ async function loadRotationFacts(
       policy: DEFAULT_POLICY,
       crew: outboundCrew,
       ...outboundFacts(candidate.id),
+      ...layoutOf(candidate.id),
     });
 
   const legRoute = leg ? await loadRouteEndpoints(leg.routeId, executor) : null;
@@ -1514,7 +1629,7 @@ async function loadRotationFacts(
     leg,
     legRoute,
     await plannedTypeFor(leg.scheduleId),
-    sold.get(leg.id) ?? {},
+    inventoryOf(leg.id),
   );
   const [legFacts, legCrew] = await Promise.all([
     loadAssignmentFacts(aircraftIds, leg, executor),
@@ -1544,6 +1659,7 @@ async function loadRotationFacts(
             ...outbound.commitments.filter((item) => item.flightId !== leg.id),
             legCommitment,
           ],
+          ...layoutOf(candidate.id),
         },
       },
       {
@@ -1557,6 +1673,7 @@ async function loadRotationFacts(
             ...returning.commitments.filter((item) => item.flightId !== flight.id),
             outboundCommitment,
           ],
+          ...layoutOf(candidate.id),
         },
         displacing:
           leg.aircraftId && leg.aircraftRegistration
@@ -1586,6 +1703,45 @@ function describeReturnLeg(leg: ReturnLegFacts) {
       leg.aircraftId && leg.aircraftRegistration
         ? { id: leg.aircraftId, registration: leg.aircraftRegistration }
         : null,
+  };
+}
+
+/**
+ * What an aircraft change did to a sector's seats, as its audit entry records
+ * it: how many passengers kept their seat, and the seat numbers of those who
+ * lost one and of the blocks moved or lifted. Seat numbers, never names --
+ * the trail is read by roles that do not see bookings. Nothing when the
+ * sector had no seats to carry.
+ */
+function seatsCarried(change: SeatChange | undefined) {
+  if (!change) return {};
+  const touched =
+    change.seated.length +
+    change.unseated.length +
+    change.blocksMoved.length +
+    change.blocksLifted.length;
+  if (touched === 0) return {};
+  return {
+    seats: {
+      kept: change.seated.length,
+      cleared: change.unseated.map((passenger) => passenger.seatLabel),
+      blocksMoved: change.blocksMoved.map((block) => block.seatLabel),
+      blocksLifted: change.blocksLifted.map((block) => block.seatLabel),
+    },
+  };
+}
+
+/** What releasing the airframe did to a sector's seats, for its audit entry. */
+function seatsReleased(seating: FlightSeating) {
+  const cleared = seating.holders.filter((holder) => holder.seatId !== null);
+  if (cleared.length === 0 && seating.blocks.length === 0) return {};
+  return {
+    seats: {
+      kept: 0,
+      cleared: cleared.map((holder) => holder.seatLabel),
+      blocksMoved: [],
+      blocksLifted: seating.blocks.map((block) => block.seatLabel),
+    },
   };
 }
 
@@ -1624,21 +1780,7 @@ async function loadCandidates(
     .innerJoin(aircraftTypes, eq(aircraftTypes.id, aircraft.aircraftTypeId))
     .where(and(inArray(aircraft.id, [...aircraftIds]), eq(aircraft.active, true)));
 
-  const cabins = await executor
-    .select({
-      aircraftId: aircraftCabins.aircraftId,
-      cabinClass: aircraftCabins.cabinClass,
-      seatCount: aircraftCabins.seatCount,
-    })
-    .from(aircraftCabins)
-    .where(inArray(aircraftCabins.aircraftId, [...aircraftIds]));
-
-  const seatsByAircraft = new Map<string, Record<string, number>>();
-  for (const cabin of cabins) {
-    const seats = seatsByAircraft.get(cabin.aircraftId) ?? {};
-    seats[cabin.cabinClass] = cabin.seatCount;
-    seatsByAircraft.set(cabin.aircraftId, seats);
-  }
+  const seatsByAircraft = await loadSeatsByCabin(aircraftIds, executor);
 
   for (const row of rows) {
     const seatsByCabin = seatsByAircraft.get(row.id) ?? {};
@@ -1667,6 +1809,37 @@ async function loadCandidates(
   }
 
   return candidates;
+}
+
+/**
+ * Installed seats by cabin of each airframe, retired or not: the layout an
+ * assignment is judged on, and the one the airframe on a sector seats its
+ * passengers in now. One query; an airframe with no cabins on file has no
+ * entry.
+ */
+async function loadSeatsByCabin(
+  aircraftIds: readonly string[],
+  executor: Executor = db,
+): Promise<Map<string, Record<string, number>>> {
+  const seatsByAircraft = new Map<string, Record<string, number>>();
+  const ids = [...new Set(aircraftIds)];
+  if (ids.length === 0) return seatsByAircraft;
+
+  const cabins = await executor
+    .select({
+      aircraftId: aircraftCabins.aircraftId,
+      cabinClass: aircraftCabins.cabinClass,
+      seatCount: aircraftCabins.seatCount,
+    })
+    .from(aircraftCabins)
+    .where(inArray(aircraftCabins.aircraftId, ids));
+
+  for (const cabin of cabins) {
+    const seats = seatsByAircraft.get(cabin.aircraftId) ?? {};
+    seats[cabin.cabinClass] = cabin.seatCount;
+    seatsByAircraft.set(cabin.aircraftId, seats);
+  }
+  return seatsByAircraft;
 }
 
 /** One airframe, for the review of a single assignment. */

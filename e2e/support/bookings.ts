@@ -19,7 +19,8 @@ import { auth } from "./api.ts";
 import type { Preview } from "./crew.ts";
 
 /**
- * A private flight with seats sold on it, for Scenario F.
+ * A private flight with seats sold on it, for Scenario F and the aircraft
+ * changes that carry seats.
  *
  * Nothing seeds a booking yet and no screen sells one, so the passengers are
  * written here, straight into the tables the inventory kernel counts. Like
@@ -57,6 +58,47 @@ const LAST_NAMES = ["Jovanović", "Petrović", "Nikolić", "Marković", "Đorđe
 
 type Seats = Partial<Record<CabinClass, number>>;
 
+/**
+ * How the flight is sold.
+ *
+ * - `past_smaller`: each cabin the smaller airframe is short of is sold
+ *   half-way into the difference, so the change to it is refused (Scenario F).
+ * - `within_smaller`: every cabin two seats short of what the smaller airframe
+ *   has, and seated from the back of each cabin, so the change fits everyone
+ *   by number but not everyone by seat: row 4 is business on an A320 and
+ *   economy on an A319, which ends at row 22.
+ * - `oversold`: every seat of the current airframe sold, and two passengers
+ *   more in its last cabin, so the flight is short on its own airframe.
+ */
+export type Sale = "past_smaller" | "within_smaller" | "oversold";
+
+export interface BookedFlightOptions {
+  /** `past_smaller` unless said otherwise. */
+  sale?: Sale;
+  /**
+   * Copy the sector's return leg too, on the same airframe and sold the same
+   * way, so an aircraft change can be carried onto it.
+   */
+  withReturnLeg?: boolean;
+}
+
+/** A coupon on the flight, as an aircraft change leaves it. */
+export interface SeatRow {
+  id: string;
+  status: string;
+  cabinClass: CabinClass;
+  seatId: string | null;
+  seatLabel: string | null;
+}
+
+/** A physical seat of an airframe. */
+export interface LayoutRow {
+  id: string;
+  label: string;
+  cabinClass: CabinClass;
+  isServiceable: boolean;
+}
+
 export interface Airframe {
   id: string;
   registration: string;
@@ -68,10 +110,14 @@ export interface Airframe {
 
 export interface BookedFlightFixture {
   flight: { id: string; flightNumber: string; serviceDate: string };
-  /** The airframe on the flight, which seats everybody booked. */
+  /** The flight's return leg, on the same airframe, when one was asked for. */
+  returnLeg: { id: string; flightNumber: string; serviceDate: string } | null;
+  /** The airframe on the flight, which seats everybody booked unless it is `oversold`. */
   current: Airframe;
   /** The next size down, clear to fly the sector until the seats were sold. */
   smaller: Airframe;
+  /** Another airframe fitted exactly like `current`, clear to fly the sector, if any. */
+  twin: Airframe | null;
   /** Seats sold per cabin, as the kernel counts them: no infant, nobody cancelled. */
   sold: Seats;
   /** How many passengers more than seats, per cabin, on the smaller airframe. */
@@ -86,6 +132,20 @@ export interface BookedFlightFixture {
   snapshot(): Promise<string>;
   /** The audit entries and alerts written against the flight. */
   trail(): Promise<{ audit: number; alerts: number }>;
+  /** Every coupon on a flight of the fixture, the outbound unless said otherwise, by id. */
+  coupons(flightId?: string): Promise<SeatRow[]>;
+  /** The seat blocks on a flight of the fixture, by id. */
+  blocks(
+    flightId?: string,
+  ): Promise<{ id: string; seatId: string | null; seatLabel: string }[]>;
+  /** The physical seats of an airframe. */
+  layout(aircraftId: string): Promise<LayoutRow[]>;
+  /** The audit entries written against a flight of the fixture, oldest first. */
+  audit(flightId?: string): Promise<{ action: string; newValue: unknown }[]>;
+  /** The alerts raised against a flight of the fixture, oldest first. */
+  alerts(
+    flightId?: string,
+  ): Promise<{ code: string | null; severity: string; title: string }[]>;
   remove(): Promise<void>;
 }
 
@@ -179,9 +239,20 @@ async function removeStale(): Promise<void> {
   await db.delete(flightInstances).where(inArray(flightInstances.id, flightIds));
 }
 
-/** A copy of a sector `airframe` flies, moved to `serviceDate`. Null if it flies none. */
-async function copySector(airframe: Airframe, serviceDate: string) {
-  const [source] = await db
+type FlightRow = typeof flightInstances.$inferSelect;
+type Copy = { id: string; flightNumber: string; serviceDate: string };
+
+/**
+ * A copy of a sector `airframe` flies, moved to `serviceDate` -- and of the
+ * sector it flies home on, when asked. Null if it flies none, or none it comes
+ * straight home from.
+ */
+async function copyRotation(
+  airframe: Airframe,
+  serviceDate: string,
+  withReturnLeg: boolean,
+): Promise<{ flight: Copy; returnLeg: Copy | null } | null> {
+  const flown = await db
     .select()
     .from(flightInstances)
     .where(
@@ -190,22 +261,22 @@ async function copySector(airframe: Airframe, serviceDate: string) {
         inArray(flightInstances.flightType, ["scheduled_passenger", "charter"]),
       ),
     )
-    .orderBy(asc(flightInstances.scheduledDeparture), asc(flightInstances.id))
-    .limit(1);
+    .orderBy(asc(flightInstances.scheduledDeparture), asc(flightInstances.id));
+
+  // The airframe's next sector, when it takes the aeroplane straight back.
+  const homeFrom = (sector: FlightRow) =>
+    flown.find(
+      (next) =>
+        next.originAirportId === sector.destinationAirportId &&
+        next.destinationAirportId === sector.originAirportId &&
+        Date.parse(next.scheduledDeparture) >= Date.parse(sector.scheduledArrival),
+    ) ?? null;
+
+  const source = withReturnLeg ? flown.find((sector) => homeFrom(sector)) : flown[0];
   if (!source) return null;
+  const sourceHome = withReturnLeg ? homeFrom(source) : null;
 
-  const used = new Set(
-    (
-      await db
-        .select({ number: flightInstances.flightNumber })
-        .from(flightInstances)
-        .where(eq(flightInstances.serviceDate, serviceDate))
-    ).map((row) => row.number),
-  );
-  const flightNumber = FLIGHT_NUMBERS.find((number) => !used.has(number));
-  if (!flightNumber) throw new Error(`No Scenario F flight number is free on ${serviceDate}.`);
-
-  // Whole days, so the copy keeps its sector's local times and block.
+  // Whole days, so the copies keep their sectors' local times and block.
   const days = Math.round(
     (Date.parse(`${serviceDate}T00:00:00.000Z`) -
       Date.parse(`${source.serviceDate}T00:00:00.000Z`)) /
@@ -213,76 +284,130 @@ async function copySector(airframe: Airframe, serviceDate: string) {
   );
   const moved = (instant: string) =>
     new Date(Date.parse(instant) + days * 86_400_000).toISOString();
+  const movedDate = (date: string) => moved(`${date}T00:00:00.000Z`).slice(0, 10);
+
+  const sectors = [source, ...(sourceHome ? [sourceHome] : [])];
+  const dates = [...new Set(sectors.map((sector) => movedDate(sector.serviceDate)))];
+  const used = new Set(
+    (
+      await db
+        .select({ number: flightInstances.flightNumber })
+        .from(flightInstances)
+        .where(inArray(flightInstances.serviceDate, dates))
+    ).map((row) => row.number),
+  );
+
   const now = new Date().toISOString();
-  const id = randomUUID();
+  const copies: Copy[] = [];
+  for (const sector of sectors) {
+    const flightNumber = FLIGHT_NUMBERS.find((number) => !used.has(number));
+    if (!flightNumber) throw new Error(`No fixture flight number is free on ${serviceDate}.`);
+    used.add(flightNumber);
+    const id = randomUUID();
+    const date = movedDate(sector.serviceDate);
 
-  await db.insert(flightInstances).values({
-    ...source,
-    id,
-    scheduleId: null,
-    flightNumber,
-    callsign: `ASO${flightNumber.slice(2)}`,
-    marketingAirlineId: null,
-    marketingFlightNumber: null,
-    serviceDate,
-    scheduledDeparture: moved(source.scheduledDeparture),
-    scheduledArrival: moved(source.scheduledArrival),
-    estimatedDeparture: null,
-    estimatedArrival: null,
-    actualDeparture: null,
-    actualArrival: null,
-    status: "scheduled",
-    phase: "preflight",
-    delayReason: null,
-    delayNote: null,
-    cancellationReason: null,
-    notes: FIXTURE_NOTE,
-    overriddenFields: [],
-    createdAt: now,
-    updatedAt: now,
-  });
+    await db.insert(flightInstances).values({
+      ...sector,
+      id,
+      scheduleId: null,
+      flightNumber,
+      callsign: `ASO${flightNumber.slice(2)}`,
+      marketingAirlineId: null,
+      marketingFlightNumber: null,
+      serviceDate: date,
+      scheduledDeparture: moved(sector.scheduledDeparture),
+      scheduledArrival: moved(sector.scheduledArrival),
+      estimatedDeparture: null,
+      estimatedArrival: null,
+      actualDeparture: null,
+      actualArrival: null,
+      status: "scheduled",
+      phase: "preflight",
+      delayReason: null,
+      delayNote: null,
+      cancellationReason: null,
+      notes: FIXTURE_NOTE,
+      overriddenFields: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    copies.push({ id, flightNumber, serviceDate: date });
+  }
 
-  return { id, flightNumber, serviceDate };
+  const [flight] = copies;
+  if (!flight) return null;
+  return { flight, returnLeg: copies[1] ?? null };
 }
 
-async function removeFlight(id: string, bookingIds: readonly string[]): Promise<void> {
+async function removeFlights(
+  ids: readonly string[],
+  bookingIds: readonly string[],
+): Promise<void> {
   // Bookings first: a segment holds on to its flight, and the bookings take
   // their passengers, segments and coupons with them.
   if (bookingIds.length > 0) await db.delete(bookings).where(inArray(bookings.id, bookingIds));
+  if (ids.length === 0) return;
   await db
     .delete(flightInstances)
-    .where(and(eq(flightInstances.id, id), eq(flightInstances.notes, FIXTURE_NOTE)));
+    .where(and(inArray(flightInstances.id, [...ids]), eq(flightInstances.notes, FIXTURE_NOTE)));
 }
 
-/**
- * Sell the flight. Each cabin `smaller` is short of is sold half-way into the
- * difference, so two short cabins come out short by different numbers; a
- * cabin both airframes have alike is sold full. The flight is then short on
- * `smaller` overall by exactly the sum of its cabins' shortfalls.
- *
- * Bookings carry one to three passengers. Every fifth is held and unpaid, with
- * no seats; the rest are confirmed and paid, and seated on the airframe when
- * their fare lets them choose. A lap infant and a cancelled passenger travel
- * on two of them, and neither holds a seat in the count. One unsold seat is
- * blocked by hand.
- */
-async function sell(
-  flight: { id: string; serviceDate: string },
+/** Seats sold per cabin, and how many more than `smaller` seats, for a sale. */
+function salePlan(
   current: Airframe,
   smaller: Airframe,
-): Promise<{ bookingIds: string[]; sold: Seats; shortfall: Seats }> {
+  sale: Sale,
+): { sold: Seats; shortfall: Seats } {
   const sold: Seats = {};
   const shortfall: Seats = {};
   for (const cabin of CABIN_CLASSES) {
     const installed = current.seatsByCabin[cabin] ?? 0;
     if (installed === 0) continue;
     const offered = smaller.seatsByCabin[cabin] ?? 0;
-    const short = Math.ceil((installed - offered) / 2);
-    if (short > 0) shortfall[cabin] = short;
-    sold[cabin] = offered + short;
+    if (sale === "past_smaller") {
+      const short = Math.ceil((installed - offered) / 2);
+      if (short > 0) shortfall[cabin] = short;
+      sold[cabin] = offered + short;
+    } else if (sale === "within_smaller") {
+      sold[cabin] = Math.max(0, Math.min(installed, offered) - 2);
+    } else {
+      sold[cabin] = installed;
+    }
   }
+  if (sale === "oversold") {
+    const last = CABIN_CLASSES.findLast((cabin) => (sold[cabin] ?? 0) > 0);
+    if (last) sold[last] = (sold[last] ?? 0) + 2;
+    for (const cabin of CABIN_CLASSES) {
+      const short = (sold[cabin] ?? 0) - (smaller.seatsByCabin[cabin] ?? 0);
+      if (short > 0) shortfall[cabin] = short;
+    }
+  }
+  return { sold, shortfall };
+}
 
-  const [products, layout] = await Promise.all([
+/**
+ * Sell a flight as `sale` says. With `past_smaller`, the flight is then short
+ * on `smaller` overall by exactly the sum of its cabins' shortfalls.
+ *
+ * Bookings carry one to three passengers. Every fifth is held and unpaid, with
+ * no seats; the rest are confirmed and paid, and seated on the airframe when
+ * their fare lets them choose -- from the front of each cabin, or with
+ * `within_smaller` from the back. A lap infant and a cancelled passenger
+ * travel on two of them, and neither holds a seat in the count.
+ *
+ * Seats are blocked by hand too. One unsold seat, in whichever cabin has the
+ * most left -- or with `within_smaller`, two: the frontmost seat `smaller`
+ * has by the same number in the same cabin, and the rearmost it has not.
+ */
+async function sell(
+  flight: { id: string; serviceDate: string },
+  current: Airframe,
+  smaller: Airframe,
+  sale: Sale,
+): Promise<{ bookingIds: string[]; sold: Seats; shortfall: Seats }> {
+  const { sold, shortfall } = salePlan(current, smaller, sale);
+
+  const [products, layout, smallerLayout] = await Promise.all([
     db
       .select({
         id: fareProducts.id,
@@ -297,7 +422,23 @@ async function sell(
       .from(seats)
       .where(and(eq(seats.aircraftId, current.id), eq(seats.isServiceable, true)))
       .orderBy(asc(seats.row), asc(seats.letter)),
+    db
+      .select({ label: seats.label, cabinClass: seats.cabinClass })
+      .from(seats)
+      .where(eq(seats.aircraftId, smaller.id)),
   ]);
+
+  // With `within_smaller`, the two blocks are chosen before anyone is seated.
+  const onSmaller = new Map(smallerLayout.map((seat) => [seat.label, seat.cabinClass]));
+  const keepsItsSeat = (seat: { label: string; cabinClass: CabinClass }) =>
+    onSmaller.get(seat.label) === seat.cabinClass;
+  const reserved =
+    sale === "within_smaller"
+      ? [layout.find(keepsItsSeat), layout.findLast((seat) => !keepsItsSeat(seat))].filter(
+          (seat): seat is (typeof layout)[number] => seat !== undefined,
+        )
+      : [];
+  const reservedIds = new Set(reserved.map((seat) => seat.id));
 
   const now = new Date().toISOString();
   // Nine months old on the day: on a lap, whenever the suite runs.
@@ -339,7 +480,10 @@ async function sell(
     if (count > 0 && cabinProducts.length === 0) {
       throw new Error(`No active fare product sells ${cabin}; has the seed been run?`);
     }
-    const free = layout.filter((seat) => seat.cabinClass === cabin);
+    const free = layout.filter(
+      (seat) => seat.cabinClass === cabin && !reservedIds.has(seat.id),
+    );
+    const nextSeat = () => (sale === "within_smaller" ? free.pop() : free.shift());
 
     let placed = 0;
     for (let party = 0; placed < count; party++) {
@@ -370,7 +514,7 @@ async function sell(
 
       for (let i = 0; i < size; i++) {
         const passenger = addPassenger(bookingId, "adult");
-        const seat = !held && product.seatSelection ? free.shift() : undefined;
+        const seat = !held && product.seatSelection ? nextSeat() : undefined;
         if (seat) seated.add(seat.label);
         couponRows.push({
           id: randomUUID(),
@@ -406,41 +550,67 @@ async function sell(
     cabin,
     left: (current.seatsByCabin[cabin] ?? 0) - (sold[cabin] ?? 0),
   })).sort((a, b) => b.left - a.left)[0];
-  const blocked = spare.findLast((seat) => seat.cabinClass === roomiest?.cabin);
+  const blocked =
+    sale === "within_smaller"
+      ? reserved
+      : [spare.findLast((seat) => seat.cabinClass === roomiest?.cabin)].filter(
+          (seat): seat is (typeof layout)[number] => seat !== undefined,
+        );
 
   await db.transaction(async (tx) => {
     await tx.insert(bookings).values(bookingRows);
     await tx.insert(passengers).values(passengerRows);
     await tx.insert(bookingSegments).values(segmentRows);
     await tx.insert(coupons).values(couponRows);
-    if (blocked) {
-      await tx.insert(flightSeatBlocks).values({
-        id: randomUUID(),
-        flightInstanceId: flight.id,
-        seatId: blocked.id,
-        seatLabel: blocked.label,
-        reason: "Held for operational use",
-        blockedAt: now,
-      });
+    if (blocked.length > 0) {
+      await tx.insert(flightSeatBlocks).values(
+        blocked.map((seat) => ({
+          id: randomUUID(),
+          flightInstanceId: flight.id,
+          seatId: seat.id,
+          seatLabel: seat.label,
+          reason: "Held for operational use",
+          blockedAt: now,
+        })),
+      );
     }
   });
 
   return { bookingIds: bookingRows.map((row) => row.id), sold, shortfall };
 }
 
-/** The picker's verdict on every tail for one flight, sector alone. */
+interface Verdict {
+  /** The sector alone. */
+  preview: Preview;
+  /** The sector and its return leg together, when it has one. */
+  returnLegPreview: Preview | null;
+}
+
+/** The picker's verdicts on every tail for one flight. */
 async function verdictsOn(
   request: APIRequestContext,
   token: string,
   flightId: string,
-): Promise<Map<string, Preview>> {
+): Promise<Map<string, Verdict>> {
   const response = await request.get(`/api/flights/${flightId}/aircraft/candidates`, {
     headers: auth(token),
   });
   const text = await response.text();
   expect(response.status(), text).toBe(200);
-  const { items } = JSON.parse(text) as { items: { id: string; preview: Preview }[] };
-  return new Map(items.map((item) => [item.id, item.preview]));
+  const { items } = JSON.parse(text) as {
+    items: { id: string; preview: Preview; returnLegPreview: Preview | null }[];
+  };
+  return new Map(
+    items.map((item) => [
+      item.id,
+      { preview: item.preview, returnLegPreview: item.returnLegPreview },
+    ]),
+  );
+}
+
+/** Fitted alike: the same seats in every cabin. */
+function fittedAlike(a: Airframe, b: Airframe): boolean {
+  return fitsInside(a, b) && fitsInside(b, a);
 }
 
 /**
@@ -449,12 +619,17 @@ async function verdictsOn(
  *
  * `token` must hold `flight:assign_aircraft`: the smaller airframe is chosen
  * from the picker's own verdicts on the empty flight, so that "clear in every
- * other respect" is the rules' judgement rather than this file's.
+ * other respect" is the rules' judgement rather than this file's. So is the
+ * twin, and with a return leg both verdicts count: the sector alone, and the
+ * sector with its return leg.
  */
 export async function createBookedFlightFixture(
   request: APIRequestContext,
   token: string,
+  options: BookedFlightOptions = {},
 ): Promise<BookedFlightFixture> {
+  const saleKind = options.sale ?? "past_smaller";
+  const withReturnLeg = options.withReturnLeg ?? false;
   await removeStale();
 
   const response = await request.get("/api/aircraft", { headers: auth(token) });
@@ -465,53 +640,77 @@ export async function createBookedFlightFixture(
   date.setUTCDate(date.getUTCDate() + DAYS_AHEAD);
   const serviceDate = date.toISOString().slice(0, 10);
 
-  // One copy per airframe tried, each with the picker's verdict on every
+  // One copy per airframe tried, each with the picker's verdicts on every
   // tail while nothing is sold on it. Copies not chosen are removed.
   const copies = new Map<
     string,
-    {
-      flight: { id: string; flightNumber: string; serviceDate: string };
-      verdicts: Map<string, Preview>;
-    } | null
+    { flight: Copy; returnLeg: Copy | null; verdicts: Map<string, Verdict> } | null
   >();
+  const flightsOf = (copy: { flight: Copy; returnLeg: Copy | null }) => [
+    copy.flight.id,
+    ...(copy.returnLeg ? [copy.returnLeg.id] : []),
+  ];
   const discard = async (keep?: string) => {
     for (const copy of copies.values()) {
-      if (copy && copy.flight.id !== keep) await removeFlight(copy.flight.id, []);
+      if (copy && copy.flight.id !== keep) await removeFlights(flightsOf(copy), []);
     }
   };
+  const clear = (verdict: Verdict | undefined) =>
+    Boolean(
+      verdict?.preview.applicable && (!withReturnLeg || verdict.returnLegPreview?.applicable),
+    );
 
   let bookingIds: string[] = [];
-  let chosen: string | undefined;
+  let chosen: { flight: Copy; returnLeg: Copy | null } | undefined;
   try {
     for (const { current, smaller } of substitutions(fleet)) {
       if (!copies.has(current.id)) {
-        const flight = await copySector(current, serviceDate);
-        const copy = flight ? { flight, verdicts: new Map<string, Preview>() } : null;
+        const rotation = await copyRotation(current, serviceDate, withReturnLeg);
+        const copy = rotation ? { ...rotation, verdicts: new Map<string, Verdict>() } : null;
         copies.set(current.id, copy);
         if (copy) copy.verdicts = await verdictsOn(request, token, copy.flight.id);
       }
       const copy = copies.get(current.id);
-      if (!copy?.verdicts.get(smaller.id)?.applicable) continue;
+      if (!copy || !clear(copy.verdicts.get(smaller.id))) continue;
+      const twin =
+        fleet
+          .filter((airframe) => airframe.id !== current.id && fittedAlike(airframe, current))
+          .sort(byRegistration)
+          .find((airframe) => clear(copy.verdicts.get(airframe.id))) ?? null;
+      if (saleKind === "oversold" && !twin) continue;
 
-      const { flight } = copy;
-      chosen = flight.id;
+      const { flight, returnLeg } = copy;
+      chosen = copy;
       await discard(flight.id);
-      const sale = await sell(flight, current, smaller);
+      const sale = await sell(flight, current, smaller, saleKind);
       bookingIds = sale.bookingIds;
+      if (returnLeg) {
+        bookingIds = [
+          ...bookingIds,
+          ...(await sell(returnLeg, current, smaller, saleKind)).bookingIds,
+        ];
+      }
       const ids = bookingIds;
+      const flightIds = flightsOf(copy);
 
       return {
         flight,
+        returnLeg,
         current,
         smaller,
+        twin,
         sold: sale.sold,
         shortfall: sale.shortfall,
         shortCabins: CABIN_CLASSES.filter((cabin) => (sale.shortfall[cabin] ?? 0) > 0),
 
         async snapshot() {
-          const [row, bookingRows, passengerRows, segmentRows, couponRows, blockRows] =
+          const [rows, bookingRows, passengerRows, segmentRows, couponRows, blockRows] =
             await Promise.all([
-              db.select().from(flightInstances).where(eq(flightInstances.id, flight.id)),
+              db
+                .select()
+                .from(flightInstances)
+                .where(inArray(flightInstances.id, flightIds))
+                .orderBy(asc(flightInstances.id)),
               db
                 .select()
                 .from(bookings)
@@ -525,22 +724,22 @@ export async function createBookedFlightFixture(
               db
                 .select()
                 .from(bookingSegments)
-                .where(eq(bookingSegments.flightInstanceId, flight.id))
+                .where(inArray(bookingSegments.flightInstanceId, flightIds))
                 .orderBy(asc(bookingSegments.id)),
               db
                 .select()
                 .from(coupons)
-                .where(eq(coupons.flightInstanceId, flight.id))
+                .where(inArray(coupons.flightInstanceId, flightIds))
                 .orderBy(asc(coupons.id)),
               db
                 .select()
                 .from(flightSeatBlocks)
-                .where(eq(flightSeatBlocks.flightInstanceId, flight.id))
+                .where(inArray(flightSeatBlocks.flightInstanceId, flightIds))
                 .orderBy(asc(flightSeatBlocks.id)),
             ]);
           return JSON.stringify(
             {
-              flight: row,
+              flights: rows,
               bookings: bookingRows,
               passengers: passengerRows,
               segments: segmentRows,
@@ -566,18 +765,74 @@ export async function createBookedFlightFixture(
           return { audit: audit.length, alerts: alerts.length };
         },
 
-        remove: () => removeFlight(flight.id, ids),
+        coupons: (flightId = flight.id) =>
+          db
+            .select({
+              id: coupons.id,
+              status: coupons.status,
+              cabinClass: bookingSegments.cabinClass,
+              seatId: coupons.seatId,
+              seatLabel: coupons.seatLabel,
+            })
+            .from(coupons)
+            .innerJoin(bookingSegments, eq(bookingSegments.id, coupons.bookingSegmentId))
+            .where(eq(coupons.flightInstanceId, flightId))
+            .orderBy(asc(coupons.id)),
+
+        blocks: (flightId = flight.id) =>
+          db
+            .select({
+              id: flightSeatBlocks.id,
+              seatId: flightSeatBlocks.seatId,
+              seatLabel: flightSeatBlocks.seatLabel,
+            })
+            .from(flightSeatBlocks)
+            .where(eq(flightSeatBlocks.flightInstanceId, flightId))
+            .orderBy(asc(flightSeatBlocks.id)),
+
+        layout: (aircraftId) =>
+          db
+            .select({
+              id: seats.id,
+              label: seats.label,
+              cabinClass: seats.cabinClass,
+              isServiceable: seats.isServiceable,
+            })
+            .from(seats)
+            .where(eq(seats.aircraftId, aircraftId)),
+
+        audit: (flightId = flight.id) =>
+          db
+            .select({ action: auditEntries.action, newValue: auditEntries.newValue })
+            .from(auditEntries)
+            .where(eq(auditEntries.resourceId, flightId))
+            .orderBy(asc(auditEntries.occurredAt), asc(auditEntries.id)),
+
+        alerts: (flightId = flight.id) =>
+          db
+            .select({
+              code: operationalAlerts.code,
+              severity: operationalAlerts.severity,
+              title: operationalAlerts.title,
+            })
+            .from(operationalAlerts)
+            .where(eq(operationalAlerts.resourceId, flightId))
+            .orderBy(asc(operationalAlerts.raisedAt), asc(operationalAlerts.id)),
+
+        remove: () => removeFlights(flightIds, ids),
       };
     }
   } catch (error) {
-    if (chosen) await removeFlight(chosen, bookingIds);
-    await discard(chosen);
+    if (chosen) await removeFlights(flightsOf(chosen), bookingIds);
+    await discard(chosen?.flight.id);
     throw error;
   }
 
   await discard();
   throw new Error(
-    `No airframe smaller in two cabins than another is clear to fly a sector on ${serviceDate}. ` +
-      "Scenario F needs an aircraft change that cuts seats in more than one cabin.",
+    `No airframe smaller in two cabins than another is clear to fly a sector${
+      withReturnLeg ? " and its return leg" : ""
+    } on ${serviceDate}${saleKind === "oversold" ? ", with a twin of the larger to take it" : ""}. ` +
+      "The fixture needs an aircraft change that cuts seats in more than one cabin.",
   );
 }

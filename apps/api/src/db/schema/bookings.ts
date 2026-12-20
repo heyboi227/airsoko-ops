@@ -160,10 +160,11 @@ export const bookingSegments = pgTable(
  * coupons with it.
  *
  * `seatId` points at the physical seat and goes null when the aircraft changes
- * and the new one has no seat for the passenger -- the coupon survives as a
- * record that they need re-seating, which is what stops a capacity reduction
- * silently losing people. `seatLabel` is kept so the seat they had is still
- * readable after that.
+ * and the new one has no seat for the passenger, or when the airframe is
+ * released -- the coupon survives as a record that they need re-seating, which
+ * is what stops a capacity reduction silently losing people. `seatLabel` is
+ * kept so the seat they had is still readable after that, and the next airframe
+ * seats them by it (decision 51).
  *
  * Until Phase 6 this table was `seat_assignments`, and its status borrowed the
  * seat map's vocabulary; see migration 0009.
@@ -223,8 +224,11 @@ export const coupons = pgTable(
  *
  * It belongs to the flight, not the airframe -- an airframe's broken seats are
  * `seats.is_serviceable` -- and names the seat by its label, so it follows the
- * flight onto another airframe that has the same seat. `seatId` is the seat on
- * the flight's current airframe, or null when it has none by that label.
+ * flight onto another airframe that has the same seat in the same cabin.
+ * `seatId` is that seat on the flight's current airframe. An aircraft change
+ * lifts a block the new airframe has no such seat for, and releasing the
+ * airframe lifts them all (decision 51), so `seatId` goes null only when the
+ * seat itself is removed from the airframe.
  */
 export const flightSeatBlocks = pgTable(
   "flight_seat_blocks",

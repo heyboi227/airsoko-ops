@@ -596,3 +596,91 @@ export function remapSeats(
     blocksDropped: blocking.unplaced,
   };
 }
+
+// --- An aircraft change -----------------------------------------------------
+
+/** A passenger holding a seat label on a flight, and the seat it names on the airframe now. */
+export interface SeatHolder extends SeatedCoupon {
+  /**
+   * The seat they hold on the flight's current airframe. Null when the flight
+   * has no airframe, or when an earlier change found no seat for their label:
+   * either way, the label is the seat they are still owed.
+   */
+  seatId: Id | null;
+}
+
+/** Who and what holds a seat on one flight: what an aircraft change carries over. */
+export interface FlightSeating {
+  /** Passengers holding a seat label. Only held, confirmed and checked-in passengers hold one. */
+  holders: readonly SeatHolder[];
+  /** Seats blocked on the flight by hand. */
+  blocks: readonly SeatBlockFacts[];
+}
+
+/** A passenger the new airframe has no seat for. */
+export interface UnseatedPassenger {
+  couponId: Id;
+  seatLabel: string;
+  cabinClass: CabinClass;
+  reason: UnplacedReason;
+  /** Checked in, with the seat on a boarding pass. */
+  checkedIn: boolean;
+}
+
+/** What an aircraft change does to the seats on one flight. */
+export interface SeatChange {
+  /** Passengers on the seat with their label on the new airframe, and that seat's id. */
+  seated: { couponId: Id; seatLabel: string; seatId: Id }[];
+  /**
+   * Passengers who lose a seat: they sit in it on the current airframe -- or
+   * hold its label on a flight with none -- and the new airframe has no seat
+   * for them. Their seat is cleared and their label kept.
+   */
+  unseated: UnseatedPassenger[];
+  /** Of `seated`, passengers with no seat on the current airframe who now have one. */
+  reseated: number;
+  /** Passengers with no seat on the current airframe and none on the new one either. */
+  stillUnseated: number;
+  /** Blocks that move to the seat with their label on the new airframe. */
+  blocksMoved: { blockId: Id; seatLabel: string; seatId: Id }[];
+  /** Blocks with no seat to stand on there. They are lifted rather than left on nothing. */
+  blocksLifted: { blockId: Id; seatLabel: string; reason: UnplacedReason }[];
+}
+
+/**
+ * The remap, as an aircraft change writes and reports it.
+ *
+ * `remapSeats` says where everyone sits on the new airframe. This says what
+ * that changes. A passenger in a seat that the new airframe lacks loses it --
+ * and so does one owed a seat on a flight with no airframe, whose label is the
+ * only seat they have. A passenger who already had no seat on the current
+ * airframe, because an earlier change found none, loses nothing new: they are
+ * still waiting, and are counted apart.
+ */
+export function seatChange(
+  seating: FlightSeating,
+  seats: readonly LayoutSeat[],
+  /** Whether the flight has an airframe now, whose seats its passengers sit in. */
+  hasAirframe: boolean,
+): SeatChange {
+  const remap = remapSeats(seating.holders, seating.blocks, seats);
+  const holders = new Map(seating.holders.map((holder) => [holder.couponId, holder]));
+  const sitting = (couponId: Id) => (holders.get(couponId)?.seatId ?? null) !== null;
+  const loses = (couponId: Id) => !hasAirframe || sitting(couponId);
+
+  const unseated = remap.orphaned
+    .filter((orphan) => loses(orphan.couponId))
+    .map((orphan) => ({
+      ...orphan,
+      checkedIn: holders.get(orphan.couponId)?.status === "checked_in",
+    }));
+
+  return {
+    seated: remap.kept,
+    unseated,
+    reseated: hasAirframe ? remap.kept.filter((kept) => !sitting(kept.couponId)).length : 0,
+    stillUnseated: remap.orphaned.length - unseated.length,
+    blocksMoved: remap.blocksKept,
+    blocksLifted: remap.blocksDropped,
+  };
+}

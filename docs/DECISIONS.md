@@ -1402,3 +1402,55 @@ all cancelled, so a booking never loses the flight its segment points to.
 
 Revisit if a booking needs a status that no coupon, segment or flight can express, such as a hold
 for fraud review. That would be a new fact needing its own column, not a copy of one already kept.
+
+---
+
+## 51. An aircraft change carries the seats, and is judged against the airframe flying now
+
+**Decided.** The capacity rule compares the new airframe with the one on the sector now, in
+total and cabin by cabin. A change that leaves more passengers without a seat than now -- one
+that makes a shortfall, or makes one deeper -- is refused, as Scenario F asks. A change that
+leaves no more than now carries over a shortfall the flight already has, and is a warning: an
+oversold flight can still take a tail its own size, or a larger one that still falls short. The
+warning and the refusal share `AIRCRAFT_CAPACITY_BELOW_SOLD` and
+`AIRCRAFT_CABIN_CAPACITY_BELOW_SOLD`, as the turnaround and range rules share their codes between
+a refusal and a warning. A blocking finding is never acknowledged away, so one tick cannot accept
+both. An airframe already flying the sector changes nothing about its seats, so carrying it onto
+its return leg says nothing about the outbound's.
+
+**A flight with no airframe has nothing to carry over.** Every shortfall on the tail assigned to
+it is that assignment's own. Otherwise releasing a tail and then assigning a smaller one would be
+a way round the refusal.
+
+**Seats move by label.** Each passenger holding a seat number sits in the seat with that number
+on the new airframe, if it is in the cabin they booked and can be sat in (decision 50, through
+`seatChange` in `inventory.ts`). Anyone else keeps the number and loses the seat. Nobody is moved
+to a seat they did not choose; re-seating is a decision of its own. Before anyone confirms, the
+review names them with `SEAT_ASSIGNMENTS_ORPHANED`: one warning about the flight, with the count,
+the seat numbers grouped by reason and how many have checked in, and never a name. Acknowledged,
+the pipeline carries it into the alert feed (decision 6), and that open alert is the re-seating
+alert. A passenger an earlier change already left without a seat loses nothing new and is not
+named again. On a flight with no airframe the number is the seat still owed, so one the new
+airframe cannot honour is named.
+
+**Blocks move by label too, or are lifted.** A block moves to the seat with its number, in the
+same cabin, on the new airframe. One with no such seat, or one a passenger now holds, is deleted,
+and the review lists it as `seat_blocks_lifted`. A block left on no seat would lose its cabin,
+and the next airframe could put it on a seat in another one. Releasing the airframe clears every
+seat on the flight, keeps every passenger's number for the next airframe, and lifts the blocks.
+The release review lists both.
+
+**Both legs, one lock.** Carried onto the return leg, the change does all of this on each leg
+whose airframe changes, and each leg names its own passengers. The assignment and the release
+lock the flight and the return leg they may reach, then every coupon on them, `FOR UPDATE` in id
+order (`lockForSeatChange`), before anything is read. They lock in the review and the write
+alike, and re-read the flight under the lock rather than trust the read made before the
+transaction, as decision 46 has a crew change do. Each leg's audit entry records how many kept
+their seat, the seat numbers cleared, and the blocks moved and lifted -- seat numbers, never
+names -- and only when a seat moved.
+
+Revisit if overbooking arrives as an allowance to sell past capacity. A flight sold past its
+planned type before any tail is assigned would then be refused every tail of that type, and its
+planned type's shortfall would have to count as the one carried over. Coupons and blocks are not
+recorded (decision 32), so a recorded aircraft change replays without its seats. Seeded bookings
+(task 3) have to carry them when the replay re-points bookings.

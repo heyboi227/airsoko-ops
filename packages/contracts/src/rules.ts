@@ -158,6 +158,7 @@ export const CONSEQUENCE_KINDS = [
   "capacity_changed",
   "bookings_flagged",
   "seat_assignments_cleared",
+  "seat_blocks_lifted",
   "crew_released",
   "crew_assigned",
   "crew_availability_changed",

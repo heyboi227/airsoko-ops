@@ -21,3 +21,14 @@ const GROUPED = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 });
 export function grouped(value: number): string {
   return GROUPED.format(value);
 }
+
+/** "4A", "4A and 4C", "4A, 4C and 4D": a list as a sentence names it. */
+export function listed(items: readonly string[]): string {
+  if (items.length <= 1) return items.join("");
+  return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/** "1 passenger", "3 passengers": a count with its noun. */
+export function counted(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}

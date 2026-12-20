@@ -3,7 +3,8 @@ import { ACTIVE_FLIGHT_STATUSES } from "@airsoko/contracts";
 import { EvaluationBuilder, blocking, consequence, resourceRef, warning } from "../intent.ts";
 import type { Evaluation } from "../intent.ts";
 import { distanceNm } from "../geo.ts";
-import { grouped } from "../format.ts";
+import { counted, grouped, listed } from "../format.ts";
+import type { FlightSeating } from "../inventory.ts";
 import { GROUND_AND_MANOEUVRE_MINUTES, impliedCruiseKts } from "../network.ts";
 import { addMinutes, formatLocalTime, minutesBetween } from "../time.ts";
 import {
@@ -625,7 +626,15 @@ export function evaluateChangeGate(
  */
 export function evaluateReleaseAircraft(
   flight: FlightFacts,
-  context: { now: Instant },
+  context: {
+    now: Instant;
+    /**
+     * Who and what holds a seat on the flight. A seat is a seat on an airframe,
+     * so the passengers in one lose it with the airframe and keep its label for
+     * the next, and blocks on it are lifted (decision 51).
+     */
+    seating?: FlightSeating;
+  },
 ): Evaluation {
   const builder = new EvaluationBuilder();
   const subject = resourceRef("flight", flight.id, flight.flightNumber);
@@ -677,6 +686,34 @@ export function evaluateReleaseAircraft(
       count: 1,
     }),
   );
+
+  const seated = (context.seating?.holders ?? []).filter((holder) => holder.seatId !== null);
+  if (seated.length > 0) {
+    builder.expect(
+      consequence(
+        "seat_assignments_cleared",
+        `${counted(seated.length, "passenger")} on ${flight.flightNumber} ${
+          seated.length === 1
+            ? "loses their seat with the airframe and keeps their seat number"
+            : "lose their seats with the airframe and keep their seat numbers"
+        } for the next one`,
+        { count: seated.length, related: [subject] },
+      ),
+    );
+  }
+
+  const blocks = context.seating?.blocks ?? [];
+  if (blocks.length > 0) {
+    builder.expect(
+      consequence(
+        "seat_blocks_lifted",
+        `${counted(blocks.length, "seat block")} on ${flight.flightNumber} ${blocks.length === 1 ? "is" : "are"} lifted with the airframe: ${listed(
+          blocks.map((block) => block.seatLabel),
+        )}`,
+        { count: blocks.length, related: [subject] },
+      ),
+    );
+  }
 
   return builder.build();
 }
