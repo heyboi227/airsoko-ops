@@ -381,10 +381,12 @@ season shortened by an edit survived a reseed; and `z.coerce.boolean()` read the
 ## Next: Phase 6 — Bookings and inventory
 
 PNR and passenger administration; cabins and fare products; seat inventory and
-assignments; capacity propagation after an aircraft change. Scenario F is the next
-acceptance gate: its rule already runs on every aircraft assignment and has nothing
-to fire on until a seat is sold. The flight page's passenger panel and the live
-drawer's passenger load are waiting on it.
+assignments; capacity propagation after an aircraft change. The inventory model and
+kernel are in (decision 50), and Scenario F's refusal is claimed (see **Since Phase 5:
+Scenario F's refusal is claimed** below). The gate closes when an authorised action
+can move passengers to another cabin or flight and the swap then stands: one `fixme`
+in `pending-scenarios.api.spec.ts`, which task 6 claims. The flight page's passenger
+panel and the live drawer's passenger load are waiting on seeded bookings.
 
 ## Open questions
 
@@ -392,6 +394,43 @@ None blocking. Phase 4 settled transport on authenticated polling and bundled
 offline land. A real tile source and a real telemetry adapter remain optional.
 Whether positioning (deadhead) sectors should be modelled is open; nothing in the
 brief asks for it, and the rules already say where it would be needed.
+
+---
+
+## Since Phase 5: Scenario F's refusal is claimed
+
+Scenario F is Phase 6's gate: an aircraft change that cuts seats below those sold is
+refused, names the cabins it leaves short, and needs an explicit authorised resolution
+rather than corrupting inventory. The refusal now passes at the API, in
+`scenario-f-capacity-reduction.api.spec.ts`. The resolution waits for task 6.
+
+- **The refusal names each cabin.** Offered an A319 for an A320 with 14 business and 123
+  economy seats sold, the review refuses with three blocking findings: 11 passengers more
+  than seats in all, business 2 short, economy 9 short. Each cabin's finding now states its
+  own shortfall, names the cabin as the screens do, runs front to back, and says the
+  passengers need moving to another cabin or flight. Where the new airframe has no such
+  cabin at all, it says so. The picker shows the same refusal on the row before the
+  airframe is chosen.
+- **Nothing gets it through, and nothing changes.** Applying it anyway, with every warning
+  acknowledged and the capacity codes named as if they were warnings, is refused with 422
+  for the operations controller and the super administrator alike. Afterwards the flight,
+  its bookings, passengers, segments, coupons and seat block are byte-identical, the flight
+  page reads as before, and no audit entry or alert was written.
+- **The seats are the test's own.** Nothing seeds a booking yet, so `e2e/support/bookings.ts`
+  sells them: a copy of a sector the A320 flies, a month out, with 75 bookings of one to
+  three passengers. Some are held and unpaid, some seated, a lap infant and a cancelled
+  passenger hold no seat, and one seat is blocked by hand. On a seeded day no airframe is
+  clear to take over another's sector, since each is committed or out of position, which
+  would bury the capacity finding among overlap and repositioning ones; a month out
+  nothing is committed near the copy. The substitute is chosen from the picker's own verdicts on the empty flight, so the
+  rules have nothing against it until the seats are sold, and everything the fixture wrote
+  is removed afterwards.
+
+**Still open.** Moving passengers is the resolution (decided 14 December), and nothing can
+move a passenger yet. Task 6 builds the cabin change and the rebooking and claims the last
+Scenario F test. That test also needs task 2's seat remap, so the swap that follows keeps
+each passenger on the seat with their label or names who has none. The browser half of
+Scenario F is task 6's as well.
 
 ---
 
