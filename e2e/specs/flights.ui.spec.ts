@@ -132,7 +132,8 @@ test.describe("the flight-control page", () => {
     await expect(
       page.getByTestId("flight-crew-panel").getByText(/^Reports \d{2}:\d{2}Z/),
     ).toBeVisible();
-    await expect(page.getByText("Phase 6")).toBeVisible();
+    // Exact, for the chip alone: the panel's sentence names the phase too.
+    await expect(page.getByText("Phase 6", { exact: true })).toBeVisible();
   });
 
   test("offers only the states the lifecycle actually allows", async ({ page }) => {

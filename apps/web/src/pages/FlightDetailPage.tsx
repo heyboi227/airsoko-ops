@@ -601,9 +601,11 @@ export function FlightDetailPage() {
               <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
                 <Chip label="Phase 6" size="small" variant="outlined" sx={{ flex: "none" }} />
                 <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                  Seats sold against the {flight.inventory.seatCapacity} installed, by cabin.
-                  The capacity rules already read this figure on every aircraft change; today it
-                  is zero because nothing can yet sell a seat.
+                  Seats sold: {flight.inventory.sold} of {flight.inventory.total.capacity}.
+                  {flight.inventory.provisional &&
+                    " Provisional: counted against the planned type until an airframe is assigned."}{" "}
+                  The capacity rules read these figures on every aircraft change. The view by
+                  cabin comes later in Phase 6.
                 </Typography>
               </Stack>
             </Paper>

@@ -203,6 +203,9 @@ export const coupons = pgTable(
       .on(table.flightInstanceId, table.seatLabel)
       .where(sql`${table.seatLabel} IS NOT NULL`),
     index("coupons_flight_idx").on(table.flightInstanceId),
+    // Deleting a passenger looks their coupons up by passenger, and the seed
+    // deletes tens of thousands of them at once.
+    index("coupons_passenger_idx").on(table.passengerId),
     check(
       "coupons_checked_in_check",
       sql`(${table.status} = 'checked_in') = (${table.checkedInAt} IS NOT NULL)`,
@@ -267,7 +270,10 @@ export const ancillaryServices = pgTable(
     amount: numeric("amount", { precision: 10, scale: 2 }).notNull().default("0.00"),
     ...lifecycle,
   },
-  (table) => [index("ancillary_services_segment_idx").on(table.bookingSegmentId)],
+  (table) => [
+    index("ancillary_services_segment_idx").on(table.bookingSegmentId),
+    index("ancillary_services_passenger_idx").on(table.passengerId),
+  ],
 );
 
 export const specialServiceRequests = pgTable(

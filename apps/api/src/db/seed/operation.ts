@@ -22,6 +22,7 @@ import {
   type GeneratedFlight,
 } from "./generate.ts";
 import { unserviceableRegistrations } from "./maintenance-plan.ts";
+import { buildFleetLayout } from "./fleet-layout.ts";
 import { ownEveryColumn } from "./upsert.ts";
 
 /**
@@ -167,56 +168,7 @@ export async function seedFleet(): Promise<{ tails: number; cabins: number; seat
       },
     });
 
-  const cabinRows: (typeof aircraftCabins.$inferInsert)[] = [];
-  const seatRows: (typeof seats.$inferInsert)[] = [];
-
-  for (const entry of SEED_AIRCRAFT) {
-    const type = typeByCode.get(entry.icaoTypeCode);
-    if (!type) continue;
-
-    for (const cabin of type.cabins) {
-      const cabinId = seededId("cabin", `${entry.registration}:${cabin.cabinClass}`);
-      const rowCount = cabin.lastRow - cabin.firstRow + 1;
-
-      cabinRows.push({
-        id: cabinId,
-        aircraftId: seededId("aircraft", entry.registration),
-        cabinClass: cabin.cabinClass,
-        seatCount: rowCount * cabin.seatLetters.length,
-        firstRow: cabin.firstRow,
-        lastRow: cabin.lastRow,
-        seatLetters: cabin.seatLetters,
-        pitchInches: cabin.pitchInches,
-        createdAt: SEED_EPOCH,
-        updatedAt: SEED_EPOCH,
-      });
-
-      const firstLetter = cabin.seatLetters[0];
-      const lastLetter = cabin.seatLetters[cabin.seatLetters.length - 1];
-
-      for (let row = cabin.firstRow; row <= cabin.lastRow; row += 1) {
-        for (const letter of cabin.seatLetters) {
-          const label = `${row}${letter}`;
-          const isExitRow = cabin.exitRows?.includes(row) ?? false;
-          seatRows.push({
-            id: seededId("seat", `${entry.registration}:${label}`),
-            aircraftId: seededId("aircraft", entry.registration),
-            cabinId,
-            cabinClass: cabin.cabinClass,
-            row,
-            letter,
-            label,
-            isWindow: letter === firstLetter || letter === lastLetter,
-            isAisle: cabin.aisleLetters.includes(letter),
-            isExitRow,
-            // Exit rows and the front row of a cabin have the legroom.
-            isExtraLegroom: isExitRow || row === cabin.firstRow,
-            isServiceable: true,
-          });
-        }
-      }
-    }
-  }
+  const { cabinRows, seatRows } = buildFleetLayout();
 
   await db
     .insert(aircraftCabins)

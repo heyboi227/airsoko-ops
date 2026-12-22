@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { sql } from "drizzle-orm";
 import { closeDatabase, db } from "../client.ts";
 import { airports, countries, userRoles, users } from "../schema/index.ts";
@@ -12,6 +13,7 @@ import { seedAmenities, seedMaintenance } from "./maintenance.ts";
 import { seedFareProducts } from "./commercial.ts";
 import { ROSTER_DAYS_AFTER, ROSTER_DAYS_BEFORE } from "./crew-roster.ts";
 import { seedCrew } from "./crew.ts";
+import { clearSeededBookings, seedBookings } from "./bookings.ts";
 import { applyRecordedEntries } from "../recorded/replay.ts";
 
 /**
@@ -191,6 +193,14 @@ async function main(): Promise<void> {
 
   const day = referenceDate();
   const now = new Date().toISOString();
+  // Before the network: a booking segment holds on to its flight, so a flight
+  // the seed drops or replaces cannot still be sold.
+  const clearing = performance.now();
+  const cleared = await clearSeededBookings();
+  logger.info(
+    `  bookings:  ${cleared} seeded bookings cleared ` +
+      `(${Math.round(performance.now() - clearing)} ms)`,
+  );
   const network = await seedNetwork(stations, day, now);
   logger.info(`  routes:    ${network.routes}`);
   logger.info(`  schedules: ${network.schedules}`);
@@ -247,6 +257,27 @@ async function main(): Promise<void> {
     `  recorded:  ${recorded.applied} entries replayed from seed/recorded, ` +
       `${recorded.removed} removals honoured`,
   );
+
+  // After the recorded entries, so the seats are sold on the flights as they
+  // now stand.
+  const { sale, timings } = await seedBookings(network.generated, day, now);
+  logger.info(
+    `  bookings:  ${sale.bookings.length} bookings, ${sale.passengers.length} passengers, ` +
+      `${sale.segments.length} segments, ${sale.coupons.length} coupons`,
+  );
+  logger.info(
+    `             ${sale.ancillaries.length} extras, ${sale.ssrs.length} service requests ` +
+      `(load ${timings.load} ms, build ${timings.build} ms, ` +
+      `insert ${timings.insert} ms, analyze ${timings.analyze} ms)`,
+  );
+  for (const item of sale.placed) {
+    logger.info(
+      `  placed:    ${item.kind} on ${item.flightNumber} ${item.serviceDate}: ${item.summary}`,
+    );
+  }
+  if (sale.missing.length > 0) {
+    logger.warn(`  no flight on the timetable for: ${sale.missing.join(", ")}`);
+  }
 
   if (network.unassigned.length > 0) {
     // Not a seeding failure. A flight the rotation could not cover is a real
