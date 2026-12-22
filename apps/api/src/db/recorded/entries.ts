@@ -1,12 +1,31 @@
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { and, asc, eq, ne, type InferInsertModel } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNotNull,
+  ne,
+  notInArray,
+  sql,
+  type InferInsertModel,
+} from "drizzle-orm";
 import {
   alias,
   type PgColumn,
   type PgTable,
   type PgUpdateSetSource,
 } from "drizzle-orm/pg-core";
+import { seatChange } from "@airsoko/domain";
+import {
+  applySeatChange,
+  loadFlightSeating,
+  loadLayoutSeatsByAircraft,
+  lockForSeatChange,
+  releaseSeats,
+} from "../../bookings/state.ts";
 import { apiPath } from "../../paths.ts";
 import type { Executor } from "../client.ts";
 import {
@@ -15,11 +34,15 @@ import {
   airports,
   amenities,
   amenityAssignments,
+  bookingSegments,
+  bookings,
   countries,
+  coupons,
   crewAssignments,
   crewMembers,
   crewUnavailability,
   flightInstances,
+  flightSeatBlocks,
   flightStatusEvents,
   recurringSchedules,
   routes,
@@ -48,6 +71,10 @@ import {
  * transaction touched, and the current state of each is read back through
  * the same schema the application uses. A route that changes five tables
  * records five tables without knowing this module exists.
+ *
+ * Bookings and seat blocks are not recorded. They stand on flights and seats
+ * that are, so a replay that replaces a flight, removes one or changes its
+ * airframe has to take them with it (decision 51).
  */
 
 // Addressed from the package root, not from this file, so the production
@@ -160,6 +187,9 @@ async function upsertById<T extends PgTable & { id: PgColumn }>(
 
 const CHUNK = 500;
 
+/** The seed's own rows carry this as `created_at`; nothing made through the application does. */
+const SEED_EPOCH = "2026-01-01T00:00:00.000Z";
+
 const country: KindOps = {
   load: async (executor, key) => {
     const [row] = await executor
@@ -257,6 +287,13 @@ const airframe: KindOps = {
   labelOf: (raw) => text(raw.registration),
 };
 
+/** Every column of a seat but its id, taken from the row an upsert tried to insert. */
+const SEAT_AS_INSERTED = Object.fromEntries(
+  Object.entries(getTableColumns(seats))
+    .filter(([key]) => key !== "id")
+    .map(([key, column]) => [key, sql`excluded.${sql.identifier(column.name)}`]),
+) as PgUpdateSetSource<typeof seats>;
+
 const aircraftCabin: KindOps = {
   load: async (executor, key) => {
     const [row] = await executor
@@ -302,12 +339,26 @@ const aircraftCabin: KindOps = {
       );
     await upsertById(executor, aircraftCabins, row);
 
-    // Seats are replaced wholesale: they are the cabin's layout, not entries
-    // in their own right, and a seat that has left the layout has no tombstone.
-    await executor.delete(seats).where(eq(seats.cabinId, row.id));
+    // Seats are the cabin's layout, not entries in their own right, so one that
+    // has left the layout has no tombstone and goes here. The rest are upserted
+    // by id, never deleted and written again: the seat of a coupon or a block
+    // is ON DELETE SET NULL, so replacing the rows would take everyone on the
+    // airframe off their seat at every start-up.
     const seatRows = (entry.seats ?? []) as InferInsertModel<typeof seats>[];
+    await executor.delete(seats).where(
+      and(
+        eq(seats.cabinId, row.id),
+        notInArray(
+          seats.id,
+          seatRows.map((seat) => seat.id),
+        ),
+      ),
+    );
     for (let index = 0; index < seatRows.length; index += CHUNK) {
-      await executor.insert(seats).values(seatRows.slice(index, index + CHUNK));
+      await executor
+        .insert(seats)
+        .values(seatRows.slice(index, index + CHUNK))
+        .onConflictDoUpdate({ target: seats.id, set: SEAT_AS_INSERTED });
     }
   },
   remove: async (executor, key) => {
@@ -345,6 +396,85 @@ const schedule: KindOps = {
     `${text(raw.flight_number)} ${text(raw.valid_from)} to ${text(raw.valid_to)}`,
 };
 
+/**
+ * Move everyone booked on one flight, and its seat blocks, onto another. What
+ * the other flight already holds stays with it: a seat label belongs to one
+ * passenger on a flight, and to one block.
+ */
+async function moveInventory(executor: Executor, fromId: string, toId: string): Promise<void> {
+  const now = new Date().toISOString();
+
+  // A passenger whose label is taken over there gives up the label and the
+  // seat that goes with it.
+  await executor
+    .update(coupons)
+    .set({ seatId: null, seatLabel: null, updatedAt: now })
+    .where(
+      and(
+        eq(coupons.flightInstanceId, fromId),
+        inArray(
+          coupons.seatLabel,
+          executor
+            .select({ seatLabel: coupons.seatLabel })
+            .from(coupons)
+            .where(and(eq(coupons.flightInstanceId, toId), isNotNull(coupons.seatLabel))),
+        ),
+      ),
+    );
+
+  // The coupons move with their segments: the reference between them includes
+  // the flight, and updates with it.
+  await executor
+    .update(bookingSegments)
+    .set({ flightInstanceId: toId, updatedAt: now })
+    .where(eq(bookingSegments.flightInstanceId, fromId));
+
+  // Blocks on labels the other flight has not blocked. The rest are left
+  // behind, and go with the flight they were on.
+  await executor
+    .update(flightSeatBlocks)
+    .set({ flightInstanceId: toId, updatedAt: now })
+    .where(
+      and(
+        eq(flightSeatBlocks.flightInstanceId, fromId),
+        notInArray(
+          flightSeatBlocks.seatLabel,
+          executor
+            .select({ seatLabel: flightSeatBlocks.seatLabel })
+            .from(flightSeatBlocks)
+            .where(eq(flightSeatBlocks.flightInstanceId, toId)),
+        ),
+      ),
+    );
+}
+
+/**
+ * Take a flight's seats from the airframe they are on to the one it has now, as
+ * an aircraft change does (decision 51): passengers onto the seat with their
+ * label, or off any seat with the label kept; blocks onto their seat there, or
+ * lifted. This is data catching up, not an operation, so nothing is audited and
+ * no alert is raised. The flight must already be on the new airframe.
+ */
+async function carrySeats(
+  executor: Executor,
+  flightId: string,
+  fromAircraftId: string | null,
+  toAircraftId: string | null,
+): Promise<void> {
+  await lockForSeatChange(executor, [flightId]);
+  const seating = (await loadFlightSeating([flightId], executor)).get(flightId);
+  if (!seating || (seating.holders.length === 0 && seating.blocks.length === 0)) return;
+
+  const now = new Date().toISOString();
+  if (toAircraftId === null) {
+    await releaseSeats(executor, [flightId], now);
+    return;
+  }
+  const layouts = await loadLayoutSeatsByAircraft([toAircraftId], executor);
+  const change = seatChange(seating, layouts.get(toAircraftId) ?? [], fromAircraftId !== null);
+  await applySeatChange(executor, change, now);
+}
+
 const flight: KindOps = {
   load: async (executor, key) => {
     const [row] = await executor
@@ -369,21 +499,52 @@ const flight: KindOps = {
   },
   upsert: async (executor, entry) => {
     const row = entry.row as InferInsertModel<typeof flightInstances>;
+    const airframe = row.aircraftId ?? null;
 
-    // A flight number on a date is one flight. The seed's window follows the
-    // calendar, so a machine seeded on a later day may have generated this
-    // very sector under its own id before the recorded one arrived; the
-    // recorded one is the one somebody worked on, and it wins.
-    await executor
-      .delete(flightInstances)
+    // The flight as this database holds it, and any other holding its number
+    // on its date. A flight number on a date is one flight. The seed's window
+    // follows the calendar, so a machine seeded on a later day may have
+    // generated this very sector under its own id before the recorded one
+    // arrived; the recorded one is the one somebody worked on, and it wins.
+    const [own] = await executor
+      .select({ aircraftId: flightInstances.aircraftId })
+      .from(flightInstances)
+      .where(eq(flightInstances.id, row.id))
+      .limit(1);
+    const [twin] = await executor
+      .select({
+        id: flightInstances.id,
+        flightNumber: flightInstances.flightNumber,
+        aircraftId: flightInstances.aircraftId,
+      })
+      .from(flightInstances)
       .where(
         and(
           eq(flightInstances.flightNumber, row.flightNumber),
           eq(flightInstances.serviceDate, row.serviceDate),
           ne(flightInstances.id, row.id),
         ),
-      );
+      )
+      .limit(1);
+
+    // A booking holds on to its flight, so the twin cannot simply be deleted.
+    // It gives up its number, the recorded flight takes it, the bookings move
+    // across, and the twin goes once nothing is left on it.
+    if (twin) {
+      await executor
+        .update(flightInstances)
+        .set({ flightNumber: `~${twin.flightNumber.slice(0, 7)}` })
+        .where(eq(flightInstances.id, twin.id));
+    }
     await upsertById(executor, flightInstances, row);
+    if (twin) await moveInventory(executor, twin.id, row.id);
+
+    // Seats are not recorded, so they follow the airframe here, from whichever
+    // airframe the passengers now on this flight were seated on.
+    const previous = [twin, own].find((held) => held && held.aircraftId !== airframe);
+    if (previous) await carrySeats(executor, row.id, previous.aircraftId, airframe);
+
+    if (twin) await executor.delete(flightInstances).where(eq(flightInstances.id, twin.id));
 
     await executor
       .delete(flightStatusEvents)
@@ -392,6 +553,24 @@ const flight: KindOps = {
     if (events.length > 0) await executor.insert(flightStatusEvents).values(events);
   },
   remove: async (executor, key) => {
+    // The seed's bookings on the flight go with it: they are fixtures, and
+    // would otherwise hold it, since a segment's flight has no ON DELETE. One
+    // made through the application is somebody's work, and still stops the
+    // replay.
+    await executor
+      .delete(bookings)
+      .where(
+        and(
+          eq(bookings.createdAt, SEED_EPOCH),
+          inArray(
+            bookings.id,
+            executor
+              .select({ id: bookingSegments.bookingId })
+              .from(bookingSegments)
+              .where(eq(bookingSegments.flightInstanceId, key)),
+          ),
+        ),
+      );
     await executor.delete(flightInstances).where(eq(flightInstances.id, key));
   },
   labelOf: (raw) => `${text(raw.flight_number)} ${text(raw.service_date)}`,
