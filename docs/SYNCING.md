@@ -88,6 +88,13 @@ SELECT iata_code, name FROM airports
 WHERE created_at <> '2026-01-01T00:00:00Z';
 ```
 
+Seeded bookings carry the epoch too, on every row, and every `npm run db:seed`
+clears them and sells them again. A change made to one, such as a new seat, is
+lost at the next run. A booking made in the console has no epoch: the seed does
+not clear it, it keeps its seat numbers, and the sale goes round them. It does
+not travel to another machine, because bookings are not recorded yet (decision
+52).
+
 ## When the local database drifts
 
 `npm run db:reset` drops the volume and rebuilds from migrations and seed. It is

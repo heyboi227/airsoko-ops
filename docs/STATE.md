@@ -382,12 +382,13 @@ season shortened by an edit survived a reseed; and `z.coerce.boolean()` read the
 
 PNR and passenger administration; cabins and fare products; seat inventory and
 assignments; capacity propagation after an aircraft change. The inventory model and
-kernel are in (decision 50), Scenario F's refusal is claimed, and an aircraft change
-carries the seats (decision 51; see the two **Since Phase 5** sections below). The gate
-closes when an authorised action can move passengers to another cabin or flight and the
-swap then stands: one `fixme` in `pending-scenarios.api.spec.ts`, which task 6 claims.
-The flight page's passenger panel and the live drawer's passenger load are waiting on
-seeded bookings.
+kernel are in (decision 50), Scenario F's refusal is claimed, an aircraft change carries
+the seats (decision 51), and the seed now sells seats on every flight it generates (decision
+52; see the **Since Phase 5** sections below). The gate closes when an authorised action can
+move passengers to another cabin or flight and the swap then stands: one `fixme` in
+`pending-scenarios.api.spec.ts`, which task 6 claims. The flight page's passenger panel
+and the live drawer's passenger load now have bookings to show. The panel gives the
+flight's sold figure; the view by cabin, and the drawer's load, are later tasks.
 
 ## Open questions
 
@@ -395,6 +396,66 @@ None blocking. Phase 4 settled transport on authenticated polling and bundled
 offline land. A real tile source and a real telemetry adapter remain optional.
 Whether positioning (deadhead) sectors should be modelled is open; nothing in the
 brief asks for it, and the rules already say where it would be needed.
+
+---
+
+## Since Phase 5: seeded bookings
+
+Phase 6's task 3. `npm run db:seed` now sells seats on every flight it generates, along a booking
+curve, so the screens that count seats have passengers to count (decision 52).
+
+- **A curve, not a full house.** Flown days and today sell towards 80% of each cabin, and each day
+  further ahead six points less, never past what the inventory kernel would sell. On 2026-12-22
+  that was 28,539 bookings, 49,316 passengers, 41,336 segments, 71,273 coupons, 14,234 extras and
+  2,450 service requests. Parties travel one way, out and back, or on through Belgrade.
+- **The day decides the states.** Flown flights are checked in but for a few no-shows, and check-in
+  follows check-in open. Some bookings are held, cancelled or on standby, and those on the
+  cancelled flights start disrupted.
+- **Cases to look at.** All tomorrow from Belgrade: an oversold economy cabin, Scenario F's figures,
+  six passengers holding 27A to 27F on an A320, which has no row 27, an unaccompanied minor and a
+  wheelchair. The seed logs a line for each. Seeded on 2026-12-22, they fell on SO326, SO312,
+  SO212, SO208 and SO330 the next day.
+- **Sold again on every run.** The seed's rows carry the epoch, so each `db:seed` clears them and
+  sells again. A booking made through the application stays, and the sale goes round its seats.
+- **The replay keeps them.** A recorded flight that is new here and replaces one with its number
+  and date takes over its bookings, and seats follow a change of airframe by number. One already
+  here that has moved onto another flight's number and date does not merge the two: the other goes
+  as a removal takes it. A removal takes the seed's bookings with it and stops at the console's,
+  and a recorded cabin keeps its seats.
+- **A booked flight is not removed.** A series edit or a schedule delete that would remove one is
+  refused with `FLIGHT_HAS_BOOKINGS`, naming the flights, dates and counts. With every seeded
+  flight sold, decision 50's refusals reach all of them: none can be cancelled by a status change,
+  or deleted.
+- **The flight page counts them.** Its passenger panel says how many seats are sold.
+- **Seed time.** A fresh seed takes 11 to 12 s, against 4.6 s before (5 to 6 s inserting and
+  1.5 s building), and a reseed 13 to 14 s, 1.6 to 1.8 s of it clearing. Migration 0010 adds the
+  two indexes that the clear needs.
+
+48 unit tests over two reference dates hold every seat to one passenger and every cabin to its
+aircraft, and check the other rules above. Two new acceptance tests in
+`recorded-bookings.api.spec.ts` replay recorded flights, a cabin and a removal over bookings on the
+private fixture, one through a reseed and one in process, the second for a moved flight.
+`schedules.api.spec.ts` gains the refusal, `flights.api.spec.ts` now expects a seeded flight to have
+sold seats, and Scenario A's swap tests pass with the seeded passengers aboard. `npm run verify`
+passes with 447 unit tests, and the acceptance run passes 149 with 5 skipped: Scenario B's two,
+Scenario F's resolution, and Scenario G's two stubs. It takes 4.1 minutes, about a minute more
+than on main, mostly because each reseed in `recorded-entries.api.spec.ts` now takes 13 to 14 s.
+
+**Still open.** There is no overbooking allowance in `policy.inventory` and no oversold alert yet,
+so the seed places its oversold cabin by hand; both belong to a later task. When bookings are
+recorded (task 5), the seed will have to carry their seats where a run on another day gives a
+flight another tail, as the replay does for a recorded flight. A flight or series edit that makes a
+booked flight positioning, cargo or ferry is not refused yet, and leaves its bookings on a flight
+that takes none.
+
+This task also found two older problems that it did not fix. The seeded patterns' season,
+2026-03-29 to 2026-10-24, is stale against flights generated around today, so any series edit of a
+seeded pattern that reaches its flights, even a retime, would remove every upcoming one. That is
+now refused, because every one is booked, with "N flights with bookings would be removed": true,
+but it reads oddly for a retime until the season rolls with the reference date. And a recorded
+twin of a seeded flight makes the second `db:seed` fail on `flight_instances_number_date_key`,
+because `seedNetwork` upserts flights on id only; a fix must cover the crew roster too. No
+committed recorded entry has such a twin today.
 
 ---
 
@@ -431,8 +492,8 @@ and the acceptance run passes 146 with 5 skipped: Scenario B's two, Scenario F's
 resolution, and Scenario G's two stubs.
 
 **Still open.** Re-seating a passenger is task 6's, with the seat map's other operations.
-Coupons and blocks are not recorded as seed data, so seeded bookings (task 3) have to carry
-seats through a replayed aircraft change.
+Coupons and blocks are not recorded as seed data. Since task 3, the replay carries the seats
+through a recorded aircraft change itself (decision 52).
 
 ---
 
@@ -455,7 +516,7 @@ rather than corrupting inventory. The refusal now passes at the API, in
   for the operations controller and the super administrator alike. Afterwards the flight,
   its bookings, passengers, segments, coupons and seat block are byte-identical, the flight
   page reads as before, and no audit entry or alert was written.
-- **The seats are the test's own.** Nothing seeds a booking yet, so `e2e/support/bookings.ts`
+- **The seats are the test's own.** No screen sells one yet, so `e2e/support/bookings.ts`
   sells them: a copy of a sector the A320 flies, a month out, with 75 bookings of one to
   three passengers. Some are held and unpaid, some seated, a lap infant and a cancelled
   passenger hold no seat, and one seat is blocked by hand. On a seeded day no airframe is

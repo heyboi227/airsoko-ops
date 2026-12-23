@@ -1452,5 +1452,130 @@ names -- and only when a seat moved.
 Revisit if overbooking arrives as an allowance to sell past capacity. A flight sold past its
 planned type before any tail is assigned would then be refused every tail of that type, and its
 planned type's shortfall would have to count as the one carried over. Coupons and blocks are not
-recorded (decision 32), so a recorded aircraft change replays without its seats. Seeded bookings
-(task 3) have to carry them when the replay re-points bookings.
+recorded (decision 32), so a recorded aircraft change brings no seats with it. Since task 3 the
+replay carries them itself, as it moves bookings to the recorded flights (decision 52).
+
+---
+
+## 52. The seed sells seats along a booking curve, and a replay carries the bookings with their flights
+
+**Decided.** `npm run db:seed` sells seats on every flight of the generated network: bookings,
+passengers, segments, coupons, extras and special service requests. `seed/booking-sale.ts` builds
+them and imports no database, as `crew-roster.ts` builds what `crew.ts` writes, and
+`seed/bookings.ts` loads what it needs and writes the rows. Like the flights' statuses, the sale is
+deterministic given the reference date and the moment the seed runs. Each flight's demand, each
+booking and each cabin's seats are drawn from a pseudo-random stream of their own (mulberry32,
+seeded from a SHA-256 of what it is for), flights are taken in departure and flight-number order,
+and ids come from `seededId`. So the order the rows come back from the database never matters, and
+the unit test builds the whole sale without one, holding every seat to one passenger and every
+cabin to its aircraft.
+
+**Seeded rows are marked, cleared and sold again.** Every booking row the seed writes carries
+`created_at = updated_at = SEED_EPOCH`, as a seeded flight does. Each run deletes the marked rows
+before it writes the network, because a booking segment holds its flight (its reference has no
+`ON DELETE`), and sells again after the recorded replay, on the flights as they then stand. Only
+flights whose number and date the generated network produced are sold. The operator's own flights
+take no bookings, and nor does a positioning, cargo or ferry flight. A flight with no airframe
+sells against its planned type (decision 50), with no seat numbers and nobody checked in.
+
+**A booking the application made stays.** It has no marker, so the clear leaves it, and the sale
+counts its coupons as sold and their seats as taken. The sale also skips a booking id that is there
+already, so that a seeded booking changed in the console can stand as changed once it is replayed.
+Nothing records bookings yet. Task 5 will replay recorded ones ahead of the sale, and has to keep to
+both rules. Until then, a change made to a seeded booking is lost at the next run.
+
+**Demand follows a curve, capped by the kernel.** A cabin is sold to 80% of what it can sell on
+flown days and today, six points less for each day ahead, times noise between 0.85 and 1.12 and a
+factor for the cabin: business 0.55, premium economy 0.70, economy 1. What it can sell is the
+kernel's `available` on an empty flight (decision 50), so the seed and the screens cannot disagree
+about whether a cabin is full, and no routine sale passes it. On 22 December that is about 28,500
+bookings, 49,000 passengers and 71,000 coupons. The plan had guessed some 95,000
+passenger-segments by selling 80% on every day; the curve gives about 71,000.
+
+**Journeys, parties and fares.** Parties run from one to five, mostly one or two, with children in
+the larger ones and a lap infant in one party in twenty. A journey is drawn as a return 40% of the
+time (the reverse route, up to five days later, at least three hours after arrival) and as a
+connection through Belgrade 18% of the time (only where the first flight lands there, 45 minutes to
+six hours on). The rest are one way, as is any whose other flight has no room. The fare product
+follows the cabin and the route's length (under 600 nm, under 1,100 nm, longer). Fare products
+carry no price, so a fare is a demonstration figure in EUR: 35 plus 0.12 a nautical mile, times a
+factor for the product (Economy Light 1, Business Flex 4.2), three quarters of that for a child
+and a tenth for an infant. A checked bag is 35.00 and extra legroom 18.00. A held booking is
+unpaid, one whose passengers have all cancelled is refunded, and the rest are paid.
+
+**The states follow the day.** A flown flight's passengers are checked in but for 3% no-shows,
+left confirmed. Check-in follows check-in open: each passenger checks in 25 to 150 minutes before
+departure, only once that time has passed, and never on a flight still scheduled or cancelled. Of
+the bookings whose first flight leaves a day or more from now, 4% are held: unpaid, unticketed and
+unseated. 1% of bookings are cancelled in full, and 1.5% of coupons on their own. A flight still to
+go today with 85% or more of economy sold has one to three on standby (the plan said 90%, which
+the curve never reaches). The seed cancels about one flight in forty, and those keep their
+bookings, which start disrupted with the note `Flight cancelled: <reason>`.
+
+**Seats and requests.** Everybody checked in, bar lap infants, has a seat, and so do about 60% of
+confirmed passengers on fares that include seat selection. Parties sit together where a row allows.
+Only serviceable, unblocked seats in the booked cabin of the flight's airframe are given, one
+passenger to a seat and to a seat number on a flight. There is an `infant` request for each lap
+infant, a special meal (an IATA meal code) for a few on long sectors, and wheelchair assistance
+(`WCHR`) for 0.4% of adults.
+
+**The cases the screens exist to show are placed on purpose**, as the roster's are (decision 45).
+All are tomorrow, from Belgrade at 12:00 local or later, and never the day after, where the Scenario
+A tests move aircraft about. An A320 is oversold (135 of its 132 economy seats, three passengers with
+no seat). A second sells Scenario F's 14 business and 123 economy seats, so an A319 is 11 short. On
+a third, six passengers hold 27A to 27F, a row the A320 lacks, with no seat. A child of eight
+travels alone on an A319 or A20N, with a confirmed `unaccompanied_minor` request, and a passenger
+on another has a `WCHR` one. Each takes the first flight that can show it, one case to a flight,
+and the seed logs a line for each.
+
+**Everything about the people is invented.** Names come from a reference list (55% of parties use
+the Serbian names the crew are drawn from, the rest an international mix), and a party shares a
+surname. Emails end in `.example`, and six bookings in ten have a phone number from +44 7700 900000
+to +44 7700 900999, Ofcom's drama range, which no subscriber holds. There are no travel documents
+and no loyalty numbers, and a ticket is `0009` and a nine-digit serial. Notes never carry a name,
+a date of birth or a contact, and the seed's log gives flight numbers, dates, seat numbers and
+counts, never a person.
+
+**Written in bulk.** Each table is written with `INSERT ... SELECT * FROM unnest(...)`, one array
+per column and up to 20,000 rows a statement, all in one transaction, then analysed. Migration 0010
+indexes `coupons.passenger_id` and `ancillary_services.passenger_id`: without them, clearing the
+seed's bookings scanned both tables once for every passenger it deleted. A fresh seed takes 11 to
+12 s where it took 4.6 s, 5 to 6 s of it inserting and 1.5 s building, and a reseed 13 to 14 s,
+1.6 to 1.8 s of it clearing. The plan allowed about 20 s more before falling back to selling the
+five rostered days only, which was not needed.
+
+**The replay keeps the bookings.** Bookings and seat blocks are not recorded (decision 32), but they
+stand on flights and seats that are, and the replay also runs as the API starts, with the seeded
+bookings in place. So:
+
+- A recorded flight that is new here, and replaces one with the same number and date under another
+  id, takes over its bookings: they are the same service. The old flight gives up its number, which
+  frees the unique key, and its segments move; the coupons follow through the composite key's
+  `ON UPDATE CASCADE`, the blocks move with them, and the old flight is deleted.
+- A recorded flight that is here already, under its own id, and now holds another's number and date
+  has been moved: the console put it on a day its machine's window did not reach, and this
+  machine's window has generated that day's flight since. That flight is another service with
+  passengers of its own, and merging the two would sell one airframe twice. It goes as a recorded
+  removal takes a flight, below.
+- Where a recorded flight brings another airframe, seats are carried by number as for an aircraft
+  change (`seatChange`, decision 51), with no audit entry and no alert: the replay is syncing data,
+  not operating.
+- A recorded removal deletes the seeded bookings on the flight before the flight. A booking made
+  through the application still makes the replay fail, loudly, naming the flight, its date and how
+  many bookings hold it: it is somebody's work.
+- A recorded cabin keeps its seats. The replay deletes only the seats the entry no longer has and
+  updates the rest in place. Before, it deleted them all, which emptied every coupon's seat on that
+  airframe each time the API started.
+
+**A schedule change does not delete a booked flight.** A series edit or a schedule delete that
+would remove flights with bookings is refused with the blocking finding `FLIGHT_HAS_BOOKINGS`,
+naming the flight numbers, dates and booking counts, as a flight delete is (decision 50). Without
+it, the change would fail on the foreign key, as a server error that names nothing.
+
+Revisit if overbooking becomes an allowance in `policy.inventory`: the sale should then fill past
+capacity by that allowance, with an oversold alert, instead of placing one oversold cabin by hand.
+Revisit too when task 5 records bookings, which have to come through the seed and the replay as
+above. The seed will then have to carry their seats when a run on another day gives a flight
+another tail, as the replay does for a recorded flight: today nothing it keeps holds a seat on a
+generated flight, so nothing is carried. And revisit if the volume or the seed's time grows past
+what a developer will wait for, when the sale can be cut to the five rostered days.

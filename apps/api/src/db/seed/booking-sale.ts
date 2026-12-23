@@ -52,12 +52,13 @@ import {
  * oversold cabin, placed on purpose with the other cases the booking screens
  * exist to show.
  *
- * A booking made in the console is seed data too (decision 32): the replay puts
- * it back before the sale, and the clear leaves it alone. Every coupon still on
- * a flight is therefore taken. Its seat and its seat number are not given out
- * again, and what the kernel counts as sold counts toward the curve and against
- * the cap. A seeded booking that the console changed comes back the same way,
- * and the recorded one wins: the sale does not make it again.
+ * A booking made in the console carries no marker, so the clear leaves it
+ * alone, and every coupon still on a flight is taken. Its seat and its seat
+ * number are not given out again, and what the kernel counts as sold counts
+ * toward the curve and against the cap. Bookings are not recorded yet. Once
+ * they are, the replay puts them back before the sale (decision 32), and a
+ * seeded booking that the console changed comes back the same way: the
+ * recorded one wins, and the sale does not make it again.
  *
  * This builds and `bookings.ts` writes, the way `crew-roster.ts` builds what
  * `crew.ts` writes. The unit test runs under `npm test`, which has no
@@ -128,8 +129,9 @@ export interface SaleInput {
   countries: readonly string[];
   /**
    * The bookings still there once the seed's own were cleared, by id. One with
-   * an id the sale would make can only be a seeded booking that the replay has
-   * put back, as changed in the console (decision 32), so it is left alone.
+   * an id the sale would make can only be a seeded booking put back as the
+   * console changed it -- by the replay, once bookings are recorded (decision
+   * 32) -- so it is left alone.
    */
   takenBookingIds: ReadonlySet<string>;
   /** Booking references and ticket numbers already held by rows that are staying. */
@@ -137,8 +139,9 @@ export interface SaleInput {
   takenTickets: ReadonlySet<string>;
   /**
    * The coupons left on the flights once the seed's own were cleared: the
-   * console's bookings, which the replay restores ahead of the sale (decision
-   * 32), so what they hold is not the seed's to sell again.
+   * console's bookings, and once bookings are recorded, those the replay
+   * restores ahead of the sale (decision 32). What they hold is not the seed's
+   * to sell again.
    */
   keptCoupons: readonly KeptCoupon[];
   policy: OperationalPolicy;
@@ -670,8 +673,8 @@ function issue(ledger: Ledger, order: Order): Sold[] {
   if (!first) throw new Error(`Booking ${key} has no flight.`);
 
   const bookingId = seededId("booking", key);
-  // It stands as the replay recorded it, as a recorded flight does. Its seats
-  // are among the kept coupons, so there is nothing to count here either.
+  // It stands as it was put back, as a recorded flight does. Its seats are
+  // among the kept coupons, so there is nothing to count here either.
   if (input.takenBookingIds.has(bookingId)) return [];
   const pnr = reference(ledger, key);
 
