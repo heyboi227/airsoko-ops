@@ -22,11 +22,12 @@ import type { Preview } from "./crew.ts";
  * A private flight with seats sold on it, for Scenario F and the aircraft
  * changes that carry seats.
  *
- * Nothing seeds a booking yet and no screen sells one, so the passengers are
- * written here, straight into the tables the inventory kernel counts. Like
- * `createLiveFixture`, only the rows it creates are written or removed: no
- * seeded flight carries a passenger, so no other spec's aircraft swap can trip
- * over one.
+ * No screen sells a seat yet, so the passengers are written here, straight into
+ * the tables the inventory kernel counts. Like `createLiveFixture`, only the
+ * rows it creates are written or removed. The seed now sells seats on every
+ * seeded flight, and an aircraft swap on one carries them (decision 51). This
+ * fixture's flight is private and outside the seeded window, so the seed neither
+ * clears nor sells it, and the fixture's figures stay exact.
  *
  * The flight is a copy of a sector the airframe already flies, a month out.
  * On a seeded day no airframe is clear to take over another's sector -- each

@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { ACCOUNTS, applyAcknowledging, auth, signIn } from "../support/api.ts";
+import { dayFromToday } from "../support/crew.ts";
 
 /**
  * Recurring schedules, and Scenario C.
@@ -553,5 +554,93 @@ test.describe("Scenario C: recurring schedule exception", () => {
 
     const asFlown = preview.consequences.find((item) => /left as flown/.test(item.summary));
     expect(asFlown?.count).toBe(flown.length);
+  });
+});
+
+// --- Booked flights ---------------------------------------------------------
+
+/**
+ * The seed sells seats on the flights its patterns produce, so this reads a
+ * seeded pattern rather than authoring one. Preview only: nothing here is
+ * applied to the seed's rows.
+ */
+test.describe("a pattern with booked flights", () => {
+  /** A sector still to fly, from tomorrow, that a pattern produced and has sold. */
+  async function bookedSector(request: APIRequestContext, token: string) {
+    const response = await request.get("/api/flights", {
+      headers: auth(token),
+      params: {
+        from: dayFromToday(1),
+        to: dayFromToday(3),
+        status: "scheduled",
+        limit: "200",
+      },
+    });
+    const { items } = (await response.json()) as {
+      items: {
+        id: string;
+        scheduleId: string | null;
+        flightNumber: string;
+        serviceDate: string;
+      }[];
+    };
+
+    for (const flight of items) {
+      if (!flight.scheduleId || flight.flightNumber === TEST_FLIGHT_NUMBER) continue;
+      const detail = await request.get(`/api/flights/${flight.id}`, { headers: auth(token) });
+      const body = (await detail.json()) as { flight: { inventory: { sold: number } } };
+      if (body.flight.inventory.sold > 0) return { ...flight, scheduleId: flight.scheduleId };
+    }
+    throw new Error(
+      "No scheduled sector in the coming days has a seat sold. Has the seed run?",
+    );
+  }
+
+  async function onFile(request: APIRequestContext, token: string, scheduleId: string) {
+    const response = await request.get(`/api/schedules/${scheduleId}`, {
+      headers: auth(token),
+    });
+    const body = (await response.json()) as {
+      schedule: ScheduleRow;
+      occurrences: Occurrence[];
+    };
+    return {
+      validTo: body.schedule.validTo,
+      flightIds: body.occurrences.map((occurrence) => occurrence.flightId).sort(),
+    };
+  }
+
+  const dayBefore = (date: string) =>
+    new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+
+  function expectRefused(preview: Preview, serviceDate: string) {
+    expect(preview.applicable).toBe(false);
+    const refusal = preview.findings.find((f) => f.code === "FLIGHT_HAS_BOOKINGS");
+    expect(refusal?.severity).toBe("blocking");
+    expect(refusal?.title).toMatch(/with bookings would be removed/);
+    expect(refusal?.detail).toContain(serviceDate);
+  }
+
+  test("refuses an edit or a delete that would remove one", async ({ request }) => {
+    const token = await signIn(request, ACCOUNTS.opsController);
+    const flight = await bookedSector(request, token);
+    const before = await onFile(request, token, flight.scheduleId);
+
+    // Ending the season the day before takes the booked date out of the pattern.
+    const edit = await request.patch(`/api/schedules/${flight.scheduleId}`, {
+      headers: auth(token),
+      data: { validTo: dayBefore(flight.serviceDate), mutation: { preview: true } },
+    });
+    expect(edit.status()).toBe(200);
+    expectRefused((await edit.json()) as Preview, flight.serviceDate);
+
+    const removal = await request.delete(`/api/schedules/${flight.scheduleId}`, {
+      headers: auth(token),
+      data: { mutation: { preview: true } },
+    });
+    expect(removal.status()).toBe(200);
+    expectRefused((await removal.json()) as Preview, flight.serviceDate);
+
+    expect(await onFile(request, token, flight.scheduleId)).toEqual(before);
   });
 });

@@ -36,6 +36,7 @@ import {
   recurringSchedules,
   routes,
 } from "../../db/schema/index.ts";
+import { loadBookingCounts } from "../../bookings/state.ts";
 import { loadRouteEndpoints, loadScheduleOccurrences } from "../../flights/state.ts";
 import { actorOf, requireAuth, requirePermission } from "../auth.ts";
 import { ApiProblem, notFound, pathParam } from "../errors.ts";
@@ -733,7 +734,7 @@ schedulesRouter.delete(
       evaluate: async (tx) =>
         evaluateDeleteSchedule(
           { id, flightNumber: current.flightNumber },
-          await loadScheduleOccurrences(id, tx),
+          await loadBookedOccurrences(id, tx),
         ),
       apply: async (tx) => {
         const occurrences = await loadScheduleOccurrences(id, tx);
@@ -847,6 +848,24 @@ function changedOverridableFields(
 }
 
 /**
+ * A pattern's dated flights with the bookings on each, so the rules can refuse
+ * a change that would remove a booked one. Both edits that delete flights, the
+ * series edit and the delete, read through here.
+ */
+async function loadBookedOccurrences(scheduleId: string, executor: Executor) {
+  const occurrences = await loadScheduleOccurrences(scheduleId, executor);
+  const bookings = await loadBookingCounts(
+    occurrences.map((occurrence) => occurrence.flightId),
+    executor,
+  );
+  return occurrences.map((occurrence) => ({
+    ...occurrence,
+    // Every booking, cancelled passengers included: what a flight delete counts.
+    bookingCount: bookings.get(occurrence.flightId)?.total ?? 0,
+  }));
+}
+
+/**
  * What a pattern edit reaches.
  *
  * New dates are filed only inside the span of occurrences already on file.
@@ -861,7 +880,7 @@ async function buildPlan(
   pattern: Parameters<typeof expandSchedule>[0],
   options: { now: string; changedFields: OverridableField[]; overwriteExceptions: boolean },
 ) {
-  const occurrences = await loadScheduleOccurrences(scheduleId, tx);
+  const occurrences = await loadBookedOccurrences(scheduleId, tx);
   const dates = occurrences.map((occurrence) => occurrence.serviceDate).sort();
   const first = dates[0];
   const last = dates.at(-1);

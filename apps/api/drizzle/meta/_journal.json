@@ -71,6 +71,13 @@
       "when": 1788625219847,
       "tag": "0009_booking_inventory",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1788711619847,
+      "tag": "0010_booking_seed_indexes",
+      "breakpoints": true
     }
   ]
 }

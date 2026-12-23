@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { ACCOUNTS, applyAcknowledging, auth, signIn } from "../support/api.ts";
 import { liveSnapshotSchema } from "@airsoko/contracts";
+import { seededId } from "../../apps/api/src/db/ids.ts";
 
 /**
  * Flights: the list, the control actions, and the rules that guard them.
@@ -219,7 +220,15 @@ test.describe("the flight list", () => {
     request,
   }) => {
     const token = await signIn(request, ACCOUNTS.opsController);
-    const assigned = (await flights(request, token, {})).items.find((item) => item.aircraft);
+    // A flight of the seeded schedule, so the seed has sold it. The recorded
+    // operator flights on the same board have no bookings, and their ids are
+    // not derived from a flight number and date.
+    const assigned = (await flights(request, token, {})).items.find(
+      (item) =>
+        item.aircraft &&
+        item.status !== "cancelled" &&
+        item.id === seededId("flight", `${item.flightNumber}:${item.serviceDate}`),
+    );
     if (!assigned) throw new Error("The seed assigned no aircraft today.");
 
     const response = await request.get(`/api/flights/${assigned.id}`, { headers: auth(token) });
@@ -233,7 +242,12 @@ test.describe("the flight list", () => {
           scheduledAt: string;
           complete: boolean;
         }[];
-        inventory: { seatCapacity: number; sold: number };
+        inventory: {
+          seatCapacity: number;
+          sold: number;
+          cabins: { sold: number }[];
+          total: { sold: number };
+        };
         rotation: { flightNumber: string }[];
       };
     };
@@ -246,7 +260,12 @@ test.describe("the flight list", () => {
 
     // Capacity is summed from the cabins, here as everywhere else.
     expect(body.flight.inventory.seatCapacity).toBe(body.flight.aircraft?.seatCapacity);
-    expect(body.flight.inventory.sold).toBe(0);
+    // Sold is counted from the coupons, so the cabins, the total and the
+    // headline figure tell one number, and the seed has sold this flight.
+    const { inventory } = body.flight;
+    expect(inventory.total.sold).toBe(inventory.sold);
+    expect(inventory.cabins.reduce((sum, cabin) => sum + cabin.sold, 0)).toBe(inventory.sold);
+    expect(inventory.sold).toBeGreaterThan(0);
 
     if (body.flight.scheduleId) expect(body.flight.series?.operatingDays).toHaveLength(7);
   });

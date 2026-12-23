@@ -5,6 +5,7 @@ import type {
   LocalDate,
   LocalTime,
   OverridableField,
+  RuleFinding,
 } from "@airsoko/contracts";
 import { formatOperatingDays } from "@airsoko/contracts";
 import { EvaluationBuilder, blocking, consequence, resourceRef, warning } from "../intent.ts";
@@ -425,6 +426,12 @@ export interface OccurrenceFacts {
   aircraftRegistration: string | null;
   /** Fields this occurrence carries independently of its pattern. */
   overriddenFields: readonly OverridableField[];
+  /**
+   * Bookings with a segment on this flight, cancelled passengers included, as a
+   * flight delete counts them. A caller whose change removes nothing leaves it
+   * out, and it reads as none.
+   */
+  bookingCount?: number;
 }
 
 export interface SeriesEditPlan {
@@ -535,6 +542,52 @@ export function planSeriesEdit(
   return plan;
 }
 
+/**
+ * A dated flight somebody is booked on is not removed by a change to its
+ * pattern.
+ *
+ * The booking's segment points at the flight and the database will not let the
+ * flight go from under it, so without this the change would fail half-way, as a
+ * server error naming nothing. The counts are each flight's own, so a booking
+ * that holds two of them is never summed twice.
+ */
+function bookedRemovalFinding(
+  series: { id: Id; flightNumber: string },
+  removed: readonly OccurrenceFacts[],
+  remedy: string,
+): RuleFinding | null {
+  const booked = removed
+    .filter((occurrence) => (occurrence.bookingCount ?? 0) > 0)
+    .sort((a, b) => a.serviceDate.localeCompare(b.serviceDate));
+  if (booked.length === 0) return null;
+
+  const dates = booked
+    .slice(0, 5)
+    .map(
+      (occurrence) =>
+        `${occurrence.serviceDate} (${occurrence.bookingCount} booking${occurrence.bookingCount === 1 ? "" : "s"})`,
+    )
+    .join(", ");
+
+  return blocking(
+    "FLIGHT_HAS_BOOKINGS",
+    `${booked.length} flight${booked.length === 1 ? "" : "s"} with bookings would be removed`,
+    `${series.flightNumber} has bookings on ${dates}${booked.length > 5 ? ` and ${booked.length - 5} more` : ""}. ${remedy}`,
+    {
+      subject: resourceRef("schedule", series.id, series.flightNumber),
+      related: booked
+        .slice(0, 10)
+        .map((occurrence) =>
+          resourceRef(
+            "flight",
+            occurrence.flightId,
+            `${occurrence.flightNumber} ${occurrence.serviceDate}`,
+          ),
+        ),
+    },
+  );
+}
+
 export interface SeriesEditContext {
   series: { id: Id; flightNumber: string };
   plan: SeriesEditPlan;
@@ -591,6 +644,14 @@ export function evaluateSeriesEdit(context: SeriesEditContext): Evaluation {
       ),
     );
   }
+
+  builder.add(
+    bookedRemovalFinding(
+      series,
+      plan.remove,
+      "Move those bookings to another flight first, or keep these dates in the pattern.",
+    ),
+  );
 
   const assignedRemovals = plan.remove.filter((occurrence) => occurrence.aircraftId);
   if (assignedRemovals.length > 0) {
@@ -677,7 +738,8 @@ export function evaluateSeriesEdit(context: SeriesEditContext): Evaluation {
  *
  * Occurrences that have *not* operated go with it, in the same transaction.
  * Leaving them behind as ad-hoc flights would be worse than either outcome: a
- * board full of sectors whose timetable nobody can find.
+ * board full of sectors whose timetable nobody can find. One that somebody is
+ * booked on refuses the delete, for the reason a single flight delete does.
  */
 export function evaluateDeleteSchedule(
   series: { id: Id; flightNumber: string },
@@ -688,6 +750,13 @@ export function evaluateDeleteSchedule(
 
   const flown = occurrences.filter(
     (occurrence) => hasDeparted(occurrence.status) || isTerminal(occurrence.status),
+  );
+  // Raised alongside the history refusal, not only once that clears: ending the
+  // season, which it suggests, runs into the same bookings.
+  const booked = bookedRemovalFinding(
+    series,
+    occurrences.filter((occurrence) => !flown.includes(occurrence)),
+    "Move those bookings to another flight before removing the pattern.",
   );
 
   if (flown.length > 0) {
@@ -703,9 +772,12 @@ export function evaluateDeleteSchedule(
           )}${flown.length > 5 ? ` and ${flown.length - 5} more` : ""}. Those sectors are part of the record, and the pattern is part of theirs. End the season instead, by moving its last valid date.`,
         { subject },
       ),
+      booked,
     );
     return builder.build();
   }
+
+  builder.add(booked);
 
   if (occurrences.length > 0) {
     builder.add(

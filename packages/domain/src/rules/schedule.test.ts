@@ -4,6 +4,7 @@ import { DEFAULT_POLICY } from "../policy.ts";
 import { formatLocalTime } from "../time.ts";
 import type { FlightEndpointFacts } from "./flight.ts";
 import {
+  evaluateDeleteSchedule,
   evaluateScheduleDefinition,
   evaluateSeriesEdit,
   expandSchedule,
@@ -573,5 +574,148 @@ describe("evaluateSeriesEdit", () => {
     expect(
       summaries.some((text) => /2 earlier occurrences are outside this edit/.test(text)),
     ).toBe(true);
+  });
+});
+
+// --- Booked occurrences -----------------------------------------------------
+
+describe("removing a booked occurrence", () => {
+  const series = { id: SCHEDULE_ID, flightNumber: "SO412" };
+
+  /** The pattern moves from Mondays to Tuesdays, so every Monday is removed. */
+  const movedToTuesdays = (occurrences: OccurrenceFacts[]) =>
+    planSeriesEdit(
+      occurrences,
+      generatedFor(["2026-09-08", "2026-09-15", "2026-09-22", "2026-09-29"]),
+      {
+        now: NOW,
+        changedFields: RETIMING,
+        overwriteExceptions: false,
+        fromDate: null,
+        createMissing: true,
+      },
+    );
+
+  const edit = (plan: ReturnType<typeof planSeriesEdit>) =>
+    evaluateSeriesEdit({ series, plan, overwriteExceptions: false });
+
+  const bookedFinding = (evaluation: ReturnType<typeof edit>) =>
+    evaluation.findings.find((item) => item.code === "FLIGHT_HAS_BOOKINGS");
+
+  it("refuses an edit that would remove booked flights, naming the dates and counts", () => {
+    const evaluation = edit(
+      movedToTuesdays([
+        occurrence(WEEKS[0] as string, { bookingCount: 3 }),
+        occurrence(WEEKS[1] as string, { bookingCount: 0 }),
+        occurrence(WEEKS[2] as string, { bookingCount: 1 }),
+        occurrence(WEEKS[3] as string),
+      ]),
+    );
+
+    const finding = bookedFinding(evaluation);
+    expect(finding?.severity).toBe("blocking");
+    expect(finding?.title).toBe("2 flights with bookings would be removed");
+    expect(finding?.detail).toBe(
+      "SO412 has bookings on 2026-09-07 (3 bookings), 2026-09-21 (1 booking). Move those bookings to another flight first, or keep these dates in the pattern.",
+    );
+    expect(finding?.related.map((ref) => ref.label)).toEqual([
+      "SO412 2026-09-07",
+      "SO412 2026-09-21",
+    ]);
+    expect(isBlocking(evaluation.findings)).toBe(true);
+  });
+
+  it("names five dates and counts the rest", () => {
+    // None of them a date the moved pattern produces, so all seven are removed.
+    const dates = [1, 2, 3, 4, 7, 9, 10].map(
+      (day) => `2026-09-${String(day).padStart(2, "0")}`,
+    );
+    const finding = bookedFinding(
+      edit(movedToTuesdays(dates.map((date) => occurrence(date, { bookingCount: 2 })))),
+    );
+
+    expect(finding?.title).toBe("7 flights with bookings would be removed");
+    expect(finding?.detail).toContain("2026-09-07 (2 bookings) and 2 more.");
+    expect(finding?.detail).not.toContain("2026-09-09 (");
+    expect(finding?.related).toHaveLength(7);
+  });
+
+  it("changes nothing about an edit whose removed flights are unbooked", () => {
+    const counted = edit(
+      movedToTuesdays(WEEKS.map((date) => occurrence(date, { bookingCount: 0 }))),
+    );
+
+    expect(bookedFinding(counted)).toBeUndefined();
+    expect(counted).toEqual(edit(movedToTuesdays(WEEKS.map((date) => occurrence(date)))));
+  });
+
+  it("does not mind bookings on the flights the edit keeps", () => {
+    // A retiming removes nothing, and a cancelled flight is history.
+    const plan = planSeriesEdit(
+      [
+        occurrence(WEEKS[0] as string, { status: "cancelled", bookingCount: 5 }),
+        occurrence(WEEKS[1] as string, { bookingCount: 5 }),
+        occurrence(WEEKS[2] as string, {
+          bookingCount: 5,
+          overriddenFields: ["scheduledDeparture"],
+        }),
+      ],
+      generatedFor(WEEKS),
+      {
+        now: NOW,
+        changedFields: RETIMING,
+        overwriteExceptions: false,
+        fromDate: null,
+        createMissing: false,
+      },
+    );
+
+    expect(bookedFinding(edit(plan))).toBeUndefined();
+  });
+
+  it("refuses to delete a pattern with a booked flight, listing the dates in order", () => {
+    // The loader hands occurrences over latest first.
+    const evaluation = evaluateDeleteSchedule(series, [
+      occurrence(WEEKS[2] as string, { bookingCount: 4 }),
+      occurrence(WEEKS[1] as string),
+      occurrence(WEEKS[0] as string, { bookingCount: 2 }),
+    ]);
+
+    const finding = bookedFinding(evaluation);
+    expect(finding?.severity).toBe("blocking");
+    expect(finding?.title).toBe("2 flights with bookings would be removed");
+    expect(finding?.detail).toBe(
+      "SO412 has bookings on 2026-09-07 (2 bookings), 2026-09-21 (4 bookings). Move those bookings to another flight before removing the pattern.",
+    );
+  });
+
+  it("names the booked flights still ahead beside the history refusal", () => {
+    const evaluation = evaluateDeleteSchedule(series, [
+      occurrence(WEEKS[0] as string, { status: "arrived", bookingCount: 9 }),
+      occurrence(WEEKS[1] as string, { bookingCount: 1 }),
+    ]);
+
+    expect(evaluation.findings.map((item) => item.code)).toEqual([
+      "SCHEDULE_HAS_OCCURRENCES",
+      "FLIGHT_HAS_BOOKINGS",
+    ]);
+    expect(bookedFinding(evaluation)?.detail).toContain(
+      "SO412 has bookings on 2026-09-14 (1 booking).",
+    );
+  });
+
+  it("deletes an unbooked pattern exactly as before", () => {
+    const counted = evaluateDeleteSchedule(
+      series,
+      WEEKS.map((date) => occurrence(date, { bookingCount: 0 })),
+    );
+
+    expect(isBlocking(counted.findings)).toBe(false);
+    expect(counted).toEqual(
+      evaluateDeleteSchedule(
+        series,
+        WEEKS.map((date) => occurrence(date)),
+      ),
+    );
   });
 });

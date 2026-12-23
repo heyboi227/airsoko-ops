@@ -105,8 +105,15 @@ the whole architecture.
 
 The seed is idempotent and deterministic: identifiers derive from natural keys, salts
 derive from the email, and no timestamp is generated at seed time. Two machines
-running `npm run db:seed` get byte-identical rows, which is what makes screenshots and
-end-to-end tests reproducible.
+running `npm run db:seed` for the same day get the same rows, which is what makes
+screenshots and end-to-end tests reproducible. What the time of day decides — a flight's
+status, who has checked in — follows the moment the seed runs.
+
+**The passengers are invented.** The seed sells about 28,000 bookings along a booking
+curve. Names, email addresses and phone numbers are made up: the addresses end in
+`.example`, and the numbers come from a range that no subscriber holds. There are no
+travel documents. Fares are demonstration amounts in EUR, not a fare filing, and this is
+not a reservation system.
 
 **The operational thresholds in `packages/domain/src/policy.ts` are demonstration
 values.** Turnaround minimums, duty limits and crew complement rules are plausible for
