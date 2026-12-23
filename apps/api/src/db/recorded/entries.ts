@@ -21,6 +21,7 @@ import {
 import { seatChange } from "@airsoko/domain";
 import {
   applySeatChange,
+  loadBookingCounts,
   loadFlightSeating,
   loadLayoutSeatsByAircraft,
   lockForSeatChange,
@@ -74,7 +75,7 @@ import {
  *
  * Bookings and seat blocks are not recorded. They stand on flights and seats
  * that are, so a replay that replaces a flight, removes one or changes its
- * airframe has to take them with it (decision 51).
+ * airframe has to take them with it (decisions 51 and 52).
  */
 
 // Addressed from the package root, not from this file, so the production
@@ -354,6 +355,11 @@ const aircraftCabin: KindOps = {
         ),
       ),
     );
+    // Postgres checks `seats_label_key` as each row is written, so a layout
+    // that kept two seats' ids and swapped their labels would trip it for a
+    // moment, where deleting and writing them all again passed. Nothing changes
+    // a label today -- seats are written at registration, with new ids -- and a
+    // layout editor would have to free the labels first.
     for (let index = 0; index < seatRows.length; index += CHUNK) {
       await executor
         .insert(seats)
@@ -475,6 +481,51 @@ async function carrySeats(
   await applySeatChange(executor, change, now);
 }
 
+/**
+ * Delete a flight that a replay takes away. The seed's bookings on it go first:
+ * they are fixtures, and would otherwise hold it, since a segment's flight has
+ * no ON DELETE. One made through the application is somebody's work, so the
+ * replay stops instead, naming the flight, its date and how many there are.
+ * `consequence` finishes that sentence with what the replay was about to do.
+ */
+async function removeFlight(
+  executor: Executor,
+  flightId: string,
+  consequence: string,
+): Promise<void> {
+  await executor
+    .delete(bookings)
+    .where(
+      and(
+        eq(bookings.createdAt, SEED_EPOCH),
+        inArray(
+          bookings.id,
+          executor
+            .select({ id: bookingSegments.bookingId })
+            .from(bookingSegments)
+            .where(eq(bookingSegments.flightInstanceId, flightId)),
+        ),
+      ),
+    );
+
+  const held = (await loadBookingCounts([flightId], executor)).get(flightId)?.total ?? 0;
+  if (held > 0) {
+    const [row] = await executor
+      .select({
+        flightNumber: flightInstances.flightNumber,
+        serviceDate: flightInstances.serviceDate,
+      })
+      .from(flightInstances)
+      .where(eq(flightInstances.id, flightId))
+      .limit(1);
+    throw new Error(
+      `${row?.flightNumber} ${row?.serviceDate} still has ${held} booking${held === 1 ? "" : "s"} made through the application, and ${consequence}`,
+    );
+  }
+
+  await executor.delete(flightInstances).where(eq(flightInstances.id, flightId));
+}
+
 const flight: KindOps = {
   load: async (executor, key) => {
     const [row] = await executor
@@ -502,10 +553,9 @@ const flight: KindOps = {
     const airframe = row.aircraftId ?? null;
 
     // The flight as this database holds it, and any other holding its number
-    // on its date. A flight number on a date is one flight. The seed's window
-    // follows the calendar, so a machine seeded on a later day may have
-    // generated this very sector under its own id before the recorded one
-    // arrived; the recorded one is the one somebody worked on, and it wins.
+    // on its date. A flight number on a date is one flight, and the recorded
+    // one is the one somebody worked on, so it wins. What becomes of the other
+    // turns on whether the recorded flight is here already.
     const [own] = await executor
       .select({ aircraftId: flightInstances.aircraftId })
       .from(flightInstances)
@@ -527,24 +577,46 @@ const flight: KindOps = {
       )
       .limit(1);
 
-    // A booking holds on to its flight, so the twin cannot simply be deleted.
-    // It gives up its number, the recorded flight takes it, the bookings move
-    // across, and the twin goes once nothing is left on it.
-    if (twin) {
+    // The recorded flight is here already, at another number or date, so the
+    // other is a service of its own and not this one under another id. That
+    // happens when the console moved the flight onto a day its machine's seed
+    // window did not hold, and this machine's later window has generated that
+    // day's flight since. Each has passengers of its own, and merging them
+    // would sell one airframe twice. The other goes as a removal takes it.
+    if (own && twin) {
+      await removeFlight(
+        executor,
+        twin.id,
+        `the recorded ${row.flightNumber} ${row.serviceDate} would take its place`,
+      );
+    }
+
+    // A recorded flight that is new here is the same service as the other,
+    // under another id: the seed's window follows the calendar, so a machine
+    // seeded on a later day may have generated this very sector before the
+    // recorded one arrived. A booking holds on to its flight, so the twin
+    // cannot simply be deleted. It gives up its number, the recorded flight
+    // takes it, the bookings move across, and the twin goes once nothing is
+    // left on it.
+    const merged = own ? undefined : twin;
+    if (merged) {
       await executor
         .update(flightInstances)
-        .set({ flightNumber: `~${twin.flightNumber.slice(0, 7)}` })
-        .where(eq(flightInstances.id, twin.id));
+        .set({ flightNumber: `~${merged.flightNumber.slice(0, 7)}` })
+        .where(eq(flightInstances.id, merged.id));
     }
     await upsertById(executor, flightInstances, row);
-    if (twin) await moveInventory(executor, twin.id, row.id);
+    if (merged) await moveInventory(executor, merged.id, row.id);
 
-    // Seats are not recorded, so they follow the airframe here, from whichever
-    // airframe the passengers now on this flight were seated on.
-    const previous = [twin, own].find((held) => held && held.aircraftId !== airframe);
-    if (previous) await carrySeats(executor, row.id, previous.aircraftId, airframe);
+    // Seats are not recorded, so they follow the airframe here. Whoever is on
+    // the recorded flight now was seated on its own airframe if it was here
+    // already, and on the twin's if not.
+    const seated = own ?? twin;
+    if (seated && seated.aircraftId !== airframe) {
+      await carrySeats(executor, row.id, seated.aircraftId, airframe);
+    }
 
-    if (twin) await executor.delete(flightInstances).where(eq(flightInstances.id, twin.id));
+    if (merged) await executor.delete(flightInstances).where(eq(flightInstances.id, merged.id));
 
     await executor
       .delete(flightStatusEvents)
@@ -552,27 +624,7 @@ const flight: KindOps = {
     const events = (entry.statusEvents ?? []) as InferInsertModel<typeof flightStatusEvents>[];
     if (events.length > 0) await executor.insert(flightStatusEvents).values(events);
   },
-  remove: async (executor, key) => {
-    // The seed's bookings on the flight go with it: they are fixtures, and
-    // would otherwise hold it, since a segment's flight has no ON DELETE. One
-    // made through the application is somebody's work, and still stops the
-    // replay.
-    await executor
-      .delete(bookings)
-      .where(
-        and(
-          eq(bookings.createdAt, SEED_EPOCH),
-          inArray(
-            bookings.id,
-            executor
-              .select({ id: bookingSegments.bookingId })
-              .from(bookingSegments)
-              .where(eq(bookingSegments.flightInstanceId, key)),
-          ),
-        ),
-      );
-    await executor.delete(flightInstances).where(eq(flightInstances.id, key));
-  },
+  remove: (executor, key) => removeFlight(executor, key, "this entry removes it"),
   labelOf: (raw) => `${text(raw.flight_number)} ${text(raw.service_date)}`,
 };
 

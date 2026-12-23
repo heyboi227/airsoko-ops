@@ -1,17 +1,19 @@
 import { execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray, like } from "drizzle-orm";
 import { db } from "../../apps/api/src/db/client.ts";
 import { applyRecordedEntries } from "../../apps/api/src/db/recorded/replay.ts";
 import {
   aircraftCabins,
   bookingSegments,
   bookings,
+  coupons,
   flightInstances,
+  flightSeatBlocks,
   passengers,
   seats,
 } from "../../apps/api/src/db/schema/index.ts";
@@ -99,6 +101,23 @@ async function peopleOf(bookingIds: string[]): Promise<string> {
       .orderBy(asc(passengers.id)),
   ]);
   return JSON.stringify({ bookings: bookingRows, passengers: passengerRows }, null, 1);
+}
+
+/** A flight's coupons and seat blocks, every column, to compare byte for byte. */
+async function inventoryOf(flightId: string): Promise<string> {
+  const [couponRows, blockRows] = await Promise.all([
+    db
+      .select()
+      .from(coupons)
+      .where(eq(coupons.flightInstanceId, flightId))
+      .orderBy(asc(coupons.id)),
+    db
+      .select()
+      .from(flightSeatBlocks)
+      .where(eq(flightSeatBlocks.flightInstanceId, flightId))
+      .orderBy(asc(flightSeatBlocks.id)),
+  ]);
+  return JSON.stringify({ coupons: couponRows, blocks: blockRows }, null, 1);
 }
 
 function flightsNumbered(ids: string[]) {
@@ -263,12 +282,107 @@ test.describe("recorded flights and bookings", () => {
       expect(await fixture.coupons(twinId)).toEqual(carried);
       expect(await peopleOf(bookingsOn(outbound.id))).toBe(outboundPeople);
     } finally {
-      for (const file of files) rmSync(file, { force: true });
-      if (!hadCabinFiles && existsSync(CABIN_FILES)) rmdirSync(CABIN_FILES);
-      // The bookings and the fixture's own flights, then the twin, which has
-      // nothing left on it.
+      // The database first, so that a failure among the files cannot leave rows
+      // behind: the bookings and the fixture's own flights, then the twin, which
+      // has nothing left on it.
       await fixture.remove();
       await db.delete(flightInstances).where(eq(flightInstances.id, twinId));
+      for (const file of files) rmSync(file, { force: true });
+      // Only the directory this test made, and only once nothing else is in it.
+      if (!hadCabinFiles && existsSync(CABIN_FILES) && readdirSync(CABIN_FILES).length === 0) {
+        rmdirSync(CABIN_FILES);
+      }
+    }
+  });
+
+  test("a replay removes, rather than merges, the flight holding a moved recorded flight's number and date, unless the application booked it", async ({
+    request,
+  }) => {
+    // The fixture sells two flights, and the replay runs twice.
+    test.setTimeout(120_000);
+
+    const token = await signIn(request, ACCOUNTS.opsController);
+    // Two services, each with passengers of its own. The outbound is the
+    // recorded flight, here already, and the return leg holds the number and
+    // date it is now recorded on.
+    const fixture = await createBookedFlightFixture(request, token, {
+      sale: "within_smaller",
+      withReturnLeg: true,
+    });
+    const { flight: own, returnLeg: twin } = fixture;
+    if (!twin) throw new Error("A return leg was asked for.");
+    const files: string[] = [];
+
+    try {
+      const [ownRow] = await db
+        .select()
+        .from(flightInstances)
+        .where(eq(flightInstances.id, own.id));
+      if (!ownRow) throw new Error("The fixture's flight is not there.");
+
+      const segments = await segmentsOf([own.id, twin.id]);
+      const bookingsOn = (flightId: string) =>
+        segments.filter((segment) => segment.flightId === flightId).map((s) => s.bookingId);
+      const ownBookings = bookingsOn(own.id);
+      const twinBookings = bookingsOn(twin.id);
+      // Nobody is on both, so everybody on the recorded flight must stay as they
+      // were.
+      expect(ownBookings.filter((id) => twinBookings.includes(id))).toEqual([]);
+      expect((await fixture.coupons(own.id)).some((coupon) => coupon.seatId)).toBe(true);
+      const everything = await fixture.snapshot();
+      const ownInventory = await inventoryOf(own.id);
+      const ownPeople = await peopleOf(ownBookings);
+
+      const file = writeFlight({
+        ...ownRow,
+        flightNumber: twin.flightNumber,
+        serviceDate: twin.serviceDate,
+      });
+      files.push(file);
+
+      // While the application's bookings hold the twin, the replay stops and
+      // says so, and nothing has moved...
+      await expect(applyRecordedEntries()).rejects.toThrow(
+        `Could not replay ${file}: ${twin.flightNumber} ${twin.serviceDate} still has ${twinBookings.length} bookings made through the application, and the recorded ${twin.flightNumber} ${twin.serviceDate} would take its place`,
+      );
+      expect(await fixture.snapshot()).toBe(everything);
+
+      // ...and once they are the seed's own, the twin goes, and they with it.
+      await db
+        .update(bookings)
+        .set({ createdAt: SEED_EPOCH })
+        .where(inArray(bookings.id, twinBookings));
+      await applyRecordedEntries();
+
+      expect(await flightsNumbered([twin.id])).toEqual([]);
+      expect(
+        await db.select().from(bookings).where(inArray(bookings.id, twinBookings)),
+      ).toEqual([]);
+      expect(
+        await db
+          .select({
+            flightNumber: flightInstances.flightNumber,
+            serviceDate: flightInstances.serviceDate,
+          })
+          .from(flightInstances)
+          .where(eq(flightInstances.id, own.id)),
+      ).toEqual([{ flightNumber: twin.flightNumber, serviceDate: twin.serviceDate }]);
+      expect(await segmentsOf([own.id, twin.id])).toEqual(
+        segments.filter((segment) => segment.flightId === own.id),
+      );
+      expect(await inventoryOf(own.id)).toBe(ownInventory);
+      expect(await peopleOf(ownBookings)).toBe(ownPeople);
+      // Nothing was renamed out of the way to make room.
+      expect(
+        await db
+          .select({ id: flightInstances.id })
+          .from(flightInstances)
+          .where(like(flightInstances.flightNumber, "~%")),
+      ).toEqual([]);
+    } finally {
+      // The database first, then the files.
+      await fixture.remove();
+      for (const file of files) rmSync(file, { force: true });
     }
   });
 });
