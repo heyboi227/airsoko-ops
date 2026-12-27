@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link as RouterLink, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Alert,
   Box,
@@ -29,6 +29,7 @@ import { grouped } from "../format.ts";
 import { DelayChip, FlightStatusChip } from "../components/flight/FlightChips.tsx";
 import { AircraftAssignmentDialog } from "../components/flight/AircraftAssignmentDialog.tsx";
 import { FlightAmenitiesPanel } from "../components/flight/FlightAmenitiesPanel.tsx";
+import { FlightPassengersPanel } from "../components/flight/FlightPassengersPanel.tsx";
 import { FlightCrewPanel } from "../components/crew/FlightCrewPanel.tsx";
 import {
   DelayDialog,
@@ -49,11 +50,9 @@ import { CheckCircleIcon, RadioButtonUncheckedIcon } from "../components/icons.t
  * action on it goes through the same preview-and-acknowledge flow: nothing
  * here writes without first saying what it would do.
  *
- * The crew panel reads the same flight record the rest of the page does: the
- * complement follows the airframe above it, and changing the aircraft is
- * checked against the crew already rostered. Inventory arrives in Phase 6 and
- * says so, with the shape of what will fill it, instead of rendering an empty
- * table that looks like a bug.
+ * The crew and passenger panels read the same flight record the rest of the
+ * page does: the complement follows the airframe above them, the seats are the
+ * ones that airframe has, and changing the aircraft is checked against both.
  */
 
 interface FlightDetailResponse {
@@ -94,6 +93,19 @@ export function FlightDetailPage() {
     refetchInterval: 60_000,
   });
 
+  // A link to #passengers, as the live drawer's and the dashboard's, lands on
+  // that panel. Everything above it arrives with the flight, so it is in its
+  // place as soon as the flight is, and a refetch does not move the page again.
+  const { hash } = useLocation();
+  const loaded = query.data !== undefined;
+  useEffect(() => {
+    if (hash === "#passengers" && loaded) {
+      document.getElementById("passengers")?.scrollIntoView();
+    }
+  }, [hash, id, loaded]);
+
+  const queryClient = useQueryClient();
+
   if (query.isLoading) {
     return (
       <Box sx={{ p: 6, display: "grid", placeItems: "center" }}>
@@ -115,7 +127,11 @@ export function FlightDetailPage() {
   }
 
   const flight = query.data.flight;
-  const refresh = () => void query.refetch();
+  const refresh = () => {
+    void query.refetch();
+    // The seat map draws the aircraft, which the change may have swapped.
+    void queryClient.invalidateQueries({ queryKey: ["flight", id, "seat-map"] });
+  };
 
   return (
     <Box sx={{ p: 3 }}>
@@ -401,81 +417,88 @@ export function FlightDetailPage() {
 
         {/* --- Timeline --------------------------------------------------- */}
         <Grid size={{ xs: 12, lg: 7 }}>
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Typography variant="subtitle2" gutterBottom>
-              Operational timeline
-            </Typography>
-            <Typography variant="caption" sx={{ color: "text.secondary" }}>
-              What ought to happen, and what has. A step with no recorded time is still ahead of
-              the flight.
-            </Typography>
+          <Stack spacing={2}>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              <Typography variant="subtitle2" gutterBottom>
+                Operational timeline
+              </Typography>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                What ought to happen, and what has. A step with no recorded time is still ahead
+                of the flight.
+              </Typography>
 
-            <Stack sx={{ mt: 1.5 }}>
-              {flight.timeline.map((step) => (
-                <Stack
-                  key={step.id}
-                  direction="row"
-                  spacing={1.5}
-                  sx={{
-                    alignItems: "flex-start",
-                    py: 0.75,
-                    borderBottom: 1,
-                    borderColor: "divider",
-                    "&:last-of-type": { borderBottom: 0 },
-                  }}
-                >
-                  {step.complete ? (
-                    <CheckCircleIcon fontSize="small" color="success" />
-                  ) : (
-                    <RadioButtonUncheckedIcon
-                      fontSize="small"
-                      sx={{ color: "text.disabled" }}
-                    />
-                  )}
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Stack direction="row" spacing={1} sx={{ alignItems: "baseline" }}>
-                      <Typography
-                        variant="body2"
-                        sx={{ fontWeight: step.complete ? 600 : 400 }}
-                      >
-                        {step.label}
-                      </Typography>
-                      {step.status ? (
+              <Stack sx={{ mt: 1.5 }}>
+                {flight.timeline.map((step) => (
+                  <Stack
+                    key={step.id}
+                    direction="row"
+                    spacing={1.5}
+                    sx={{
+                      alignItems: "flex-start",
+                      py: 0.75,
+                      borderBottom: 1,
+                      borderColor: "divider",
+                      "&:last-of-type": { borderBottom: 0 },
+                    }}
+                  >
+                    {step.complete ? (
+                      <CheckCircleIcon fontSize="small" color="success" />
+                    ) : (
+                      <RadioButtonUncheckedIcon
+                        fontSize="small"
+                        sx={{ color: "text.disabled" }}
+                      />
+                    )}
+                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: "baseline" }}>
+                        <Typography
+                          variant="body2"
+                          sx={{ fontWeight: step.complete ? 600 : 400 }}
+                        >
+                          {step.label}
+                        </Typography>
+                        {step.status ? (
+                          <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                            {FLIGHT_STATUS_LABELS[step.status]}
+                          </Typography>
+                        ) : null}
+                      </Stack>
+                      {step.note ? (
                         <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                          {FLIGHT_STATUS_LABELS[step.status]}
+                          {step.note}
+                          {step.actorLabel ? ` — ${step.actorLabel}` : ""}
+                        </Typography>
+                      ) : null}
+                    </Box>
+                    <Stack sx={{ alignItems: "flex-end", flex: "none" }}>
+                      {/* A step can be known to have happened without its time
+                          being recorded. Showing the due time as if it were the
+                          actual one would be the page inventing a fact. */}
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          fontVariantNumeric: "tabular-nums",
+                          color: step.occurredAt ? "text.primary" : "text.secondary",
+                        }}
+                      >
+                        {step.occurredAt
+                          ? utc(step.occurredAt)
+                          : `due ${utc(step.scheduledAt)}`}
+                      </Typography>
+                      {step.occurredAt && step.scheduledAt !== step.occurredAt ? (
+                        <Typography variant="caption" sx={{ color: "text.disabled" }}>
+                          due {utc(step.scheduledAt)}
                         </Typography>
                       ) : null}
                     </Stack>
-                    {step.note ? (
-                      <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                        {step.note}
-                        {step.actorLabel ? ` — ${step.actorLabel}` : ""}
-                      </Typography>
-                    ) : null}
-                  </Box>
-                  <Stack sx={{ alignItems: "flex-end", flex: "none" }}>
-                    {/* A step can be known to have happened without its time
-                        being recorded. Showing the due time as if it were the
-                        actual one would be the page inventing a fact. */}
-                    <Typography
-                      variant="caption"
-                      sx={{
-                        fontVariantNumeric: "tabular-nums",
-                        color: step.occurredAt ? "text.primary" : "text.secondary",
-                      }}
-                    >
-                      {step.occurredAt ? utc(step.occurredAt) : `due ${utc(step.scheduledAt)}`}
-                    </Typography>
-                    {step.occurredAt && step.scheduledAt !== step.occurredAt ? (
-                      <Typography variant="caption" sx={{ color: "text.disabled" }}>
-                        due {utc(step.scheduledAt)}
-                      </Typography>
-                    ) : null}
                   </Stack>
-                </Stack>
-              ))}
-            </Stack>
-          </Paper>
+                ))}
+              </Stack>
+            </Paper>
+
+            {/* --- Passengers ------------------------------------------- */}
+            <FlightPassengersPanel key={flight.id} flight={flight} />
+          </Stack>
         </Grid>
 
         <Grid size={{ xs: 12, lg: 5 }}>
@@ -592,23 +615,6 @@ export function FlightDetailPage() {
                 </Typography>
               </Paper>
             )}
-
-            {/* --- Still to come ----------------------------------------- */}
-            <Paper variant="outlined" sx={{ p: 2 }}>
-              <Typography variant="subtitle2" gutterBottom>
-                Passengers
-              </Typography>
-              <Stack direction="row" spacing={1} sx={{ alignItems: "flex-start" }}>
-                <Chip label="Phase 6" size="small" variant="outlined" sx={{ flex: "none" }} />
-                <Typography variant="body2" sx={{ color: "text.secondary" }}>
-                  Seats sold: {flight.inventory.sold} of {flight.inventory.total.capacity}.
-                  {flight.inventory.provisional &&
-                    " Provisional: counted against the planned type until an airframe is assigned."}{" "}
-                  The capacity rules read these figures on every aircraft change. The view by
-                  cabin comes later in Phase 6.
-                </Typography>
-              </Stack>
-            </Paper>
           </Stack>
         </Grid>
       </Grid>

@@ -174,7 +174,6 @@ extended to connect them.
   explicitly reports unavailable positions; a real tracking adapter is not installed.
 - The map caps a window at 1,000 flights and reports when it does so. Land is a bundled
   1:50m outline, with no external tiles or fonts required.
-- Crew assignments and passenger load/inventory remain Phase 5 and Phase 6 work.
 
 Implementation details and the polling decision are recorded in decision 35.
 
@@ -386,9 +385,9 @@ kernel are in (decision 50), Scenario F's refusal is claimed, an aircraft change
 the seats (decision 51), and the seed now sells seats on every flight it generates (decision
 52; see the **Since Phase 5** sections below). The gate closes when an authorised action can
 move passengers to another cabin or flight and the swap then stands: one `fixme` in
-`pending-scenarios.api.spec.ts`, which task 6 claims. The flight page's passenger panel
-and the live drawer's passenger load now have bookings to show. The panel gives the
-flight's sold figure; the view by cabin, and the drawer's load, are later tasks.
+`pending-scenarios.api.spec.ts`, which task 6 claims. Every screen now shows how full its
+flights are, and the flight page has a read-only seat map (decision 53). Next is task 5, the
+bookings workspace.
 
 ## Open questions
 
@@ -396,6 +395,43 @@ None blocking. Phase 4 settled transport on authenticated polling and bundled
 offline land. A real tile source and a real telemetry adapter remain optional.
 Whether positioning (deadhead) sectors should be modelled is open; nothing in the
 brief asks for it, and the rules already say where it would be needed.
+
+---
+
+## Since Phase 5: inventory on every screen
+
+Phase 6's task 4. Every screen that shows a flight now shows how full it is, from the inventory
+kernel the capacity rules read (decision 53).
+
+- **The flight page.** The passenger panel counts each cabin: capacity, sold, available, blocked,
+  checked in, standby and load factor, with a total. **Show seat map** opens a read-only map of the
+  aircraft with each seat's state, and names the seats held by passengers the aircraft has no seat
+  for. It never names a passenger.
+- **The board and the fleet timeline.** The board has a **Load** column, with the seats behind each
+  percentage and the passengers past capacity on an oversold flight. A flight with no aircraft says
+  that it counts its planned type's seats.
+- **The live drawer.** Passenger load, available seats, check-in and standby, with a link to the
+  flight's cabins and seat map.
+- **The dashboard.** The placeholder is gone. A passengers panel gives the day's expected and
+  checked-in passengers, bookings, standby, and load factor overall and by cabin, with links to the
+  oversold flights. A chart shows seats sold by service date, from two days back to six ahead.
+
+`flight-inventory.api.spec.ts` holds the screens to each other: the board, the live map and the flight
+page flight by flight, and the dashboard to the board's sums. It also blocks seats on one flight and
+checks that no other flight of that aircraft loses any, and reads the seat map as a crew scheduler,
+who cannot see bookings, to look for the name or address of anybody aboard. Browser tests read the
+Load column, the cabins and their map, the drawer and the dashboard. Twelve new unit tests cover the
+sums and the layout of the map. `npm run verify` passes with 459 unit tests, and the acceptance run
+passes 158 with 5 skipped, the same five as before.
+
+For a day of about 90 flights the board now answers in 71 ms (43 ms before) and the live map in
+95 ms (62 ms). The dashboard takes about 200 ms (106 ms), because it counts nine days of coupons.
+
+The seed's repeat-sale unit test takes 3 to 6 s depending on the machine, and had vitest's default
+limit of 5 s. It failed on CI on 2026-12-25 for that alone, so it now has a limit of its own.
+
+**Still open.** The seat map cannot change anything yet; blocking, assigning and moving seats are
+task 6's. An oversold cabin raises no alert (decision 53).
 
 ---
 

@@ -1579,3 +1579,51 @@ above. The seed will then have to carry their seats when a run on another day gi
 another tail, as the replay does for a recorded flight: today nothing it keeps holds a seat on a
 generated flight, so nothing is carried. And revisit if the volume or the seed's time grows past
 what a developer will wait for, when the sale can be cut to the five rostered days.
+
+---
+
+## 53. Every screen reads a flight's load from the kernel, and the seat map names no one
+
+**Decided.** Every flight the API lists carries its load: the total of its seat figures, and
+where its capacity comes from (`FlightSummary.load`). The flight board, the fleet timeline and the
+live drawer show it, the flight page shows the same figures cabin by cabin, and the dashboard adds
+the day's flights together with `combineInventories`. All of them are `flightInventory` over coupons
+counted by one loader (decision 50), as decision 47 has every crew figure come from one kernel. So a
+flight cannot read 83% full on the board and 81% on its own page, and the dashboard's total is the
+sum of the board's rows. An acceptance test holds them to each other.
+
+**Lists carry the total, not the cabins.** A board can hold a thousand flights and the live map asks
+for its flights every two seconds, so a list carries the figures its row shows, and the flight page
+carries the cabins. `loadFlightInventories` answers for any number of flights in a fixed number of
+queries: the coupons counted, the planned types of flights with no airframe, the seats blocked by
+hand, and of the airframes' seats only those that could be off sale.
+
+**What the dashboard counts.** The day's flights that operate and carry passengers. A cancelled
+flight's passengers are not expected on it, and a positioning, cargo or ferry flight sells no seats.
+A booking on two of the day's flights is one booking. The load factor is all the seats sold over all
+the seats there are, never an average of flights, so a full turboprop does not weigh as much as a
+half-empty A330. A flight with no airframe counts its planned type's seats, and the panel says how
+many do. Flights oversold in any cabin are named and linked, the most oversold first; past five, the
+rest are only counted.
+
+**The trend is by the day of departure, not the day of booking.** The brief asks for a booking or
+passenger trend. Every booking the seed sells carries its epoch as the time it was made (decision
+52), so bookings by the day they were made would be one spike and nothing else. Seats sold by service
+date, from two days back to six ahead, is also the question an operation asks: how full the last days
+flew, and how the next ones are filling. Revisit it once the console makes bookings (task 5).
+
+**The seat map is read under `flight:read`, and names no one.** Seat counts are an operational fact,
+as the live map must show how full a flight is, so every role that reads flights reads the map. Names
+and contacts are `booking:read`. So the map names a coupon and its status, never a passenger, and
+`GET /api/flights/:id/seat-map` serves it without either. It is read only: blocking, assigning and
+moving a seat are task 6's. It draws the assigned airframe's seats, so a flight without one has no
+map; its passengers keep the seat numbers they hold for the airframe that comes, and the response
+says how many. Passengers whose seat number the airframe cannot honour are listed beside the map by
+reason, as the re-seating warning lists them (decision 51). A seat nobody holds reads "empty", not
+"available": available is what the flight can still sell, which is fewer, because sold passengers
+without a seat number and the policy's hold-back will take some of the empty seats.
+
+Oversold cabins are shown, not alerted. The plan wants a critical alert for any cabin sold past its
+seats, as section 13 of the brief lists. Today an alert is only ever raised by a change that goes
+through the pipeline, and no change made the seed's oversold flight, so that alert belongs with
+Phase 7's, or with the first sale made in the console.

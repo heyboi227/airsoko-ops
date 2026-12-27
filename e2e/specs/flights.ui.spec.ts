@@ -1,5 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
-import { ACCOUNTS, DEMO_PASSWORD } from "../support/api.ts";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import type { FlightSummary } from "@airsoko/contracts";
+import { takesBookings } from "@airsoko/domain";
+import { ACCOUNTS, auth, DEMO_PASSWORD, signIn } from "../support/api.ts";
+import { createBookedFlightFixture } from "../support/bookings.ts";
 
 /**
  * The Flight Schedule through the browser.
@@ -14,6 +17,19 @@ import { ACCOUNTS, DEMO_PASSWORD } from "../support/api.ts";
  * the suite runs serially, so a test that left a sector delayed would be
  * changing the ground under the next one.
  */
+
+const API_URL = process.env.API_URL ?? "http://localhost:4000";
+
+/** The test's own look at a day's flights, straight from the API the board reads. */
+async function flightsOn(request: APIRequestContext, date: string): Promise<FlightSummary[]> {
+  const token = await signIn(request, ACCOUNTS.opsController);
+  const response = await request.get("/api/flights", {
+    headers: auth(token),
+    params: { from: date, to: date },
+  });
+  expect(response.status()).toBe(200);
+  return ((await response.json()) as { items: FlightSummary[] }).items;
+}
 
 async function signInAs(page: Page, email: string) {
   await page.goto("/");
@@ -93,6 +109,49 @@ test.describe("the flight board", () => {
     await expect(tally).toHaveText(narrowed);
   });
 
+  test("the board shows how full each flight is", async ({ page, playwright }) => {
+    const api = await playwright.request.newContext({ baseURL: API_URL });
+    const today = new Date().toISOString().slice(0, 10);
+    const carrying = (await flightsOn(api, today)).filter(
+      (flight) => takesBookings(flight.flightType) && flight.load.capacity > 0,
+    );
+    await api.dispose();
+    expect(carrying.length).toBeGreaterThan(0);
+
+    await openBoardAs(page, ACCOUNTS.opsController);
+    // Found by its header rather than by counting columns.
+    const headers = await page.getByRole("columnheader").allInnerTexts();
+    const column = headers.indexOf("Load");
+    expect(column, "a Load column").toBeGreaterThan(-1);
+
+    const rows = await page.locator("tbody tr").evaluateAll(
+      (elements, index) =>
+        elements.map((element) => ({
+          flight: element.children[0]?.firstElementChild?.textContent ?? "",
+          load: element.children[index]?.textContent ?? "",
+        })),
+      column,
+    );
+    for (const flight of carrying) {
+      const load = rows.find((row) => row.flight === flight.flightNumber)?.load;
+      expect(load, flight.flightNumber).toMatch(/\d+%/);
+      expect(load, flight.flightNumber).toContain(
+        `${flight.load.sold}/${flight.load.capacity}`,
+      );
+    }
+
+    // The rest of the seats are one hover away.
+    const first = carrying[0]?.flightNumber ?? "";
+    await page
+      .getByRole("row")
+      .filter({ has: page.getByText(first, { exact: true }) })
+      .getByRole("cell")
+      .nth(column)
+      .getByText(/^\d+%$/)
+      .hover();
+    await expect(page.getByRole("tooltip")).toContainText(/\d+ of \d+ seats sold/);
+  });
+
   test("a row opens the flight it names", async ({ page }) => {
     await openBoardAs(page, ACCOUNTS.opsController);
 
@@ -126,14 +185,76 @@ test.describe("the flight-control page", () => {
     await expect(page.getByText("Pushback")).toBeVisible();
     await expect(page.getByText("On blocks")).toBeVisible();
 
-    // The crew comes from the roster now. Inventory still says which phase
-    // brings it rather than rendering an empty table that reads as a fault.
+    // The crew comes from the roster, and the passengers from the bookings:
+    // every cabin the flight sells, and their total.
     await expect(page.getByTestId("flight-crew-panel")).toBeVisible();
     await expect(
       page.getByTestId("flight-crew-panel").getByText(/^Reports \d{2}:\d{2}Z/),
     ).toBeVisible();
-    // Exact, for the chip alone: the panel's sentence names the phase too.
-    await expect(page.getByText("Phase 6", { exact: true })).toBeVisible();
+    const passengers = page.getByTestId("flight-passengers-panel");
+    await expect(passengers).toBeVisible();
+    await expect(
+      passengers.getByRole("rowheader", { name: "Economy", exact: true }),
+    ).toBeVisible();
+    await expect(passengers.getByRole("rowheader", { name: "Total" })).toBeVisible();
+  });
+
+  test("the flight page counts each cabin and draws the seat map", async ({
+    page,
+    playwright,
+  }) => {
+    // The fixture asks the picker about several airframes before it sells a seat.
+    test.slow();
+    const api = await playwright.request.newContext({
+      baseURL: API_URL,
+      extraHTTPHeaders: { "x-airsoko-recording": "off" },
+    });
+    const token = await signIn(api, ACCOUNTS.opsController);
+    const fixture = await createBookedFlightFixture(api, token);
+    try {
+      const [block] = await fixture.blocks();
+      const seated = (await fixture.coupons()).find(
+        (coupon) => coupon.status === "confirmed" && coupon.seatLabel,
+      );
+      const { passengers } = JSON.parse(await fixture.snapshot()) as {
+        passengers: { lastName: string }[];
+      };
+
+      await signInAs(page, ACCOUNTS.opsController);
+      const panel = page.getByTestId("flight-passengers-panel");
+      // With #passengers, as the live drawer links it, the page opens at the
+      // panel. The window is too short to show it otherwise.
+      await page.setViewportSize({ width: 1600, height: 500 });
+      await page.goto(`/flights/${fixture.flight.id}#passengers`);
+      await expect(panel).toBeInViewport();
+      await page.setViewportSize({ width: 1600, height: 950 });
+      const economy = panel
+        .getByRole("row")
+        .filter({ has: page.getByRole("rowheader", { name: "Economy", exact: true }) });
+      // Capacity, then Sold.
+      await expect(economy.getByRole("cell").nth(1)).toHaveText(String(fixture.sold.economy));
+
+      // Nothing is drawn, or asked for, until the map is.
+      const map = panel.getByRole("region", { name: /^Seat map of / });
+      await expect(map).toHaveCount(0);
+      await panel.getByRole("button", { name: "Show seat map" }).click();
+      await expect(map).toBeVisible();
+      await expect(
+        map.getByRole("img", { name: new RegExp(`^${block?.seatLabel},.*blocked`) }),
+      ).toHaveCount(1);
+      await expect(
+        map.getByRole("img", { name: new RegExp(`^${seated?.seatLabel},.*occupied`) }),
+      ).toHaveCount(1);
+
+      // Counted and seated, but never named: seat numbers are the flight's, and
+      // names are a booking's.
+      const markup = await panel.innerHTML();
+      expect(passengers.length).toBeGreaterThan(0);
+      for (const { lastName } of passengers) expect(markup).not.toContain(lastName);
+    } finally {
+      await fixture.remove();
+      await api.dispose();
+    }
   });
 
   test("offers only the states the lifecycle actually allows", async ({ page }) => {

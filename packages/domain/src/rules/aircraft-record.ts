@@ -102,6 +102,21 @@ export function parseCabinLayout(layout: string): CabinLayout {
 }
 
 /**
+ * The letters with an aisle after them: those on an aisle whose next letter is
+ * on one too, because two such neighbours sit either side of it. That is all a
+ * stored cabin records of where its aisles are.
+ */
+export function aislesAfter(
+  letters: readonly string[],
+  onAisle: ReadonlySet<string>,
+): string[] {
+  return letters.filter((letter, index) => {
+    const next = letters[index + 1];
+    return next !== undefined && onAisle.has(letter) && onAisle.has(next);
+  });
+}
+
+/**
  * The inverse: a stored cabin written back the way it was typed.
  *
  * Needed because a cabin on file keeps the letters and the aisle flags but not
@@ -118,15 +133,9 @@ export function parseCabinLayout(layout: string): CabinLayout {
  */
 export function formatCabinLayout(seatLetters: string, aisleLetters: string): string {
   const letters = [...seatLetters.trim().toUpperCase()];
-  const aisles = new Set([...aisleLetters.trim().toUpperCase()]);
+  const after = new Set(aislesAfter(letters, new Set([...aisleLetters.trim().toUpperCase()])));
 
-  return letters
-    .map((letter, index) => {
-      const next = letters[index + 1];
-      const aisleBetween = next !== undefined && aisles.has(letter) && aisles.has(next);
-      return aisleBetween ? `${letter}-` : letter;
-    })
-    .join("");
+  return letters.map((letter) => (after.has(letter) ? `${letter}-` : letter)).join("");
 }
 
 export function evaluateRegisterAircraft(

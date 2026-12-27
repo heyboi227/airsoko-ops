@@ -18,3 +18,14 @@ const GROUPED = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 });
 export function grouped(value: number): string {
   return GROUPED.format(value);
 }
+
+/**
+ * A fraction as a whole percentage: 0.8313 -> "83%".
+ *
+ * Load factors arrive from the inventory kernel as sold over capacity, and are
+ * null when there is no capacity to divide by. That reads as a dash, because
+ * no seats is not the same as none of them sold.
+ */
+export function percent(value: number | null): string {
+  return value === null ? "—" : `${Math.round(value * 100)}%`;
+}

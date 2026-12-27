@@ -1,9 +1,10 @@
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import {
   DEFAULT_POLICY,
   SOLD_COUPON_STATUSES,
   flightCapacity,
   flightInventory,
+  seatMap,
   seatsOffSale,
   soldByCabin,
   type CouponTally,
@@ -14,7 +15,12 @@ import {
   type SeatHolder,
   type SeatsByCabin,
 } from "@airsoko/domain";
-import type { CabinClass, FlightInventory, FlightType } from "@airsoko/contracts";
+import type {
+  CabinClass,
+  FlightInventory,
+  FlightSeatMap,
+  FlightType,
+} from "@airsoko/contracts";
 import { db, type Executor } from "../db/client.ts";
 import {
   aircraft,
@@ -30,13 +36,14 @@ import {
 
 /**
  * The bookings, as the operation reads them: how many seats each flight has
- * sold, and how many bookings stand on it.
+ * sold, how many bookings stand on it, and who sits where.
  *
  * These gather rows and count them in the database, because a flight list can
  * carry tens of thousands of coupons. What the counts mean -- which of them
  * are sold, what is left to sell -- is decided by the inventory kernel in the
- * domain package, so the flight page, the aircraft-assignment rule and every
- * later screen read seats the same way (decision 50).
+ * domain package, so the flight page and its seat map, the board, the live
+ * drawer, the dashboard and the aircraft-assignment rule all read seats the
+ * same way (decisions 50 and 53).
  */
 
 /**
@@ -124,6 +131,59 @@ export async function loadBookingCounts(
 }
 
 /**
+ * How many bookings have somebody travelling on any of these flights: a coupon
+ * that is not cancelled, which is what `loadBookingCounts` calls live. A
+ * booking on two of the flights is one booking.
+ */
+export async function countLiveBookings(
+  flightIds: readonly string[],
+  executor: Executor = db,
+): Promise<number> {
+  const ids = [...new Set(flightIds)];
+  if (ids.length === 0) return 0;
+
+  const [row] = await executor
+    .select({ live: sql<number>`count(distinct ${bookingSegments.bookingId})::int` })
+    .from(coupons)
+    .innerJoin(bookingSegments, eq(bookingSegments.id, coupons.bookingSegmentId))
+    .where(and(inArray(coupons.flightInstanceId, ids), ne(coupons.status, "cancelled")));
+
+  return row?.live ?? 0;
+}
+
+export interface InstalledSeats {
+  total: number;
+  byCabin: Record<string, number>;
+}
+
+/** Installed seats per aircraft, summed from the cabins. Never a stored total. */
+export async function loadInstalledSeats(
+  aircraftIds: readonly string[],
+  executor: Executor = db,
+): Promise<Map<string, InstalledSeats>> {
+  const ids = [...new Set(aircraftIds)];
+  if (ids.length === 0) return new Map();
+
+  const rows = await executor
+    .select({
+      aircraftId: aircraftCabins.aircraftId,
+      cabinClass: aircraftCabins.cabinClass,
+      seatCount: aircraftCabins.seatCount,
+    })
+    .from(aircraftCabins)
+    .where(inArray(aircraftCabins.aircraftId, ids));
+
+  const map = new Map<string, InstalledSeats>();
+  for (const row of rows) {
+    const entry = map.get(row.aircraftId) ?? { total: 0, byCabin: {} };
+    entry.byCabin[row.cabinClass] = row.seatCount;
+    entry.total += row.seatCount;
+    map.set(row.aircraftId, entry);
+  }
+  return map;
+}
+
+/**
  * The installed layout of every airframe of each type, as the planned-type
  * capacity reads it: what a flight planned on that type sells against until a
  * tail is assigned. Airframes that have left the fleet are not counted.
@@ -204,17 +264,6 @@ export async function loadLayoutSeats(
   executor: Executor = db,
 ): Promise<LayoutSeat[]> {
   return (await loadLayoutSeatsByAircraft([aircraftId], executor)).get(aircraftId) ?? [];
-}
-
-/** The labels of the seats blocked by hand on one flight. */
-export async function loadBlockedSeatLabels(
-  flightId: string,
-  executor: Executor = db,
-): Promise<{ seatLabel: string }[]> {
-  return executor
-    .select({ seatLabel: flightSeatBlocks.seatLabel })
-    .from(flightSeatBlocks)
-    .where(eq(flightSeatBlocks.flightInstanceId, flightId));
 }
 
 /**
@@ -390,47 +439,193 @@ export async function releaseSeats(
     .where(inArray(flightSeatBlocks.flightInstanceId, ids));
 }
 
+/** What a flight's seat figures turn on, besides who is booked on it. */
+export interface InventoryFlight {
+  id: string;
+  flightType: FlightType;
+  aircraftId: string | null;
+  /** The assigned airframe's installed seats by cabin. */
+  aircraftSeats: SeatsByCabin | null;
+  plannedTypeCode: string | null;
+}
+
+export interface LoadedInventory {
+  inventory: FlightInventory;
+  soldByCabin: Record<string, number>;
+}
+
 /**
- * One flight's seat figures, cabin by cabin: what it sells against, what it
- * has sold, and what is left.
+ * Seats off sale on each flight with an airframe, by cabin: broken on the
+ * airframe, or blocked on the flight by hand. Two queries however many flights
+ * are asked about, and of the airframes' seats only those that could be off
+ * sale are read -- the broken ones, and those with a label blocked on any of
+ * the flights. Each flight is counted against its own blocks, so a label
+ * blocked on one takes nothing off another that flies the same airframe.
+ */
+async function loadSeatsOffSale(
+  flights: readonly InventoryFlight[],
+  executor: Executor,
+): Promise<Map<string, Partial<Record<CabinClass, number>>>> {
+  const flown = flights.flatMap((flight) =>
+    flight.aircraftId ? [{ id: flight.id, aircraftId: flight.aircraftId }] : [],
+  );
+  if (flown.length === 0) return new Map();
+
+  const blockRows = await executor
+    .select({
+      flightId: flightSeatBlocks.flightInstanceId,
+      seatLabel: flightSeatBlocks.seatLabel,
+    })
+    .from(flightSeatBlocks)
+    .where(
+      inArray(
+        flightSeatBlocks.flightInstanceId,
+        flown.map((flight) => flight.id),
+      ),
+    );
+
+  const labels = [...new Set(blockRows.map((block) => block.seatLabel))];
+  const seatRows = await executor
+    .select({
+      aircraftId: seats.aircraftId,
+      label: seats.label,
+      cabinClass: seats.cabinClass,
+      isServiceable: seats.isServiceable,
+    })
+    .from(seats)
+    .where(
+      and(
+        inArray(seats.aircraftId, [...new Set(flown.map((flight) => flight.aircraftId))]),
+        or(
+          eq(seats.isServiceable, false),
+          labels.length > 0 ? inArray(seats.label, labels) : undefined,
+        ),
+      ),
+    );
+
+  const blocks = new Map<string, typeof blockRows>();
+  for (const block of blockRows) {
+    const list = blocks.get(block.flightId) ?? [];
+    list.push(block);
+    blocks.set(block.flightId, list);
+  }
+  const candidates = new Map<string, typeof seatRows>();
+  for (const seat of seatRows) {
+    const list = candidates.get(seat.aircraftId) ?? [];
+    list.push(seat);
+    candidates.set(seat.aircraftId, list);
+  }
+
+  return new Map(
+    flown.map((flight) => [
+      flight.id,
+      seatsOffSale(candidates.get(flight.aircraftId) ?? [], blocks.get(flight.id) ?? []),
+    ]),
+  );
+}
+
+/**
+ * Each flight's seat figures, cabin by cabin: what it sells against, what it
+ * has sold, and what is left. Every flight asked about has an entry. The number
+ * of queries does not grow with the number of flights, because the board asks
+ * about a day of them and the dashboard about nine.
  *
  * With an airframe, the seats it has installed, less those broken or blocked
  * by hand. Without one, its planned type's layout, provisionally -- and no
  * seat is off sale, because there are no seats yet to take off it.
  */
-export async function loadFlightInventory(
-  flight: {
-    id: string;
-    flightType: FlightType;
-    aircraftId: string | null;
-    /** The assigned airframe's installed seats by cabin. */
-    aircraftSeats: SeatsByCabin | null;
-    plannedTypeCode: string | null;
-  },
+export async function loadFlightInventories(
+  flights: readonly InventoryFlight[],
   executor: Executor = db,
-): Promise<{ inventory: FlightInventory; soldByCabin: Record<string, number> }> {
-  const plannedType = flight.aircraftId ? null : flight.plannedTypeCode;
-  const [tallies, layouts, layoutSeats, blocks] = await Promise.all([
-    loadCouponTallies([flight.id], executor),
-    plannedType ? loadTypeLayouts([plannedType], executor) : new Map<string, SeatsByCabin[]>(),
-    flight.aircraftId ? loadLayoutSeats(flight.aircraftId, executor) : [],
-    flight.aircraftId ? loadBlockedSeatLabels(flight.id, executor) : [],
+): Promise<Map<string, LoadedInventory>> {
+  if (flights.length === 0) return new Map();
+
+  // A planned type only matters to a flight with no airframe to count.
+  const plannedTypeOf = (flight: InventoryFlight) =>
+    flight.aircraftId ? null : flight.plannedTypeCode;
+
+  const [tallies, layouts, offSale] = await Promise.all([
+    loadCouponTallies(
+      flights.map((flight) => flight.id),
+      executor,
+    ),
+    loadTypeLayouts(
+      flights.flatMap((flight) => plannedTypeOf(flight) ?? []),
+      executor,
+    ),
+    loadSeatsOffSale(flights, executor),
   ]);
 
-  const coupons = tallies.get(flight.id) ?? [];
-  const capacity = flightCapacity({
-    flightType: flight.flightType,
-    aircraft: flight.aircraftId ? (flight.aircraftSeats ?? {}) : null,
-    plannedTypeLayouts: plannedType ? (layouts.get(plannedType) ?? []) : [],
-  });
+  return new Map(
+    flights.map((flight): [string, LoadedInventory] => {
+      const booked = tallies.get(flight.id) ?? [];
+      const plannedType = plannedTypeOf(flight);
+      const capacity = flightCapacity({
+        flightType: flight.flightType,
+        aircraft: flight.aircraftId ? (flight.aircraftSeats ?? {}) : null,
+        plannedTypeLayouts: plannedType ? (layouts.get(plannedType) ?? []) : [],
+      });
+
+      return [
+        flight.id,
+        {
+          inventory: flightInventory({
+            capacity,
+            coupons: booked,
+            offSale: offSale.get(flight.id) ?? {},
+            policy: DEFAULT_POLICY,
+          }),
+          soldByCabin: soldByCabin(booked),
+        },
+      ];
+    }),
+  );
+}
+
+/**
+ * One flight's seat map, for reading: what is sold, how many passengers hold a
+ * seat number, and where they sit on the airframe. Null when there is no such
+ * flight. The map names coupons, never people, so it needs no more than the
+ * seat counts do.
+ */
+export async function loadFlightSeatMap(
+  id: string,
+  executor: Executor = db,
+): Promise<FlightSeatMap | null> {
+  const [flight] = await executor
+    .select({
+      id: flightInstances.id,
+      flightNumber: flightInstances.flightNumber,
+      aircraftId: aircraft.id,
+      registration: aircraft.registration,
+      icaoTypeCode: aircraftTypes.icaoTypeCode,
+    })
+    .from(flightInstances)
+    .leftJoin(aircraft, eq(aircraft.id, flightInstances.aircraftId))
+    .leftJoin(aircraftTypes, eq(aircraftTypes.id, aircraft.aircraftTypeId))
+    .where(eq(flightInstances.id, id))
+    .limit(1);
+  if (!flight) return null;
+
+  const { aircraftId, registration, icaoTypeCode } = flight;
+  const [tallies, seating, layout] = await Promise.all([
+    loadCouponTallies([id], executor),
+    loadFlightSeating([id], executor),
+    aircraftId ? loadLayoutSeats(aircraftId, executor) : [],
+  ]);
+  const { holders, blocks } = seating.get(id) ?? { holders: [], blocks: [] };
 
   return {
-    inventory: flightInventory({
-      capacity,
-      coupons,
-      offSale: seatsOffSale(layoutSeats, blocks),
-      policy: DEFAULT_POLICY,
-    }),
-    soldByCabin: soldByCabin(coupons),
+    flight: { id: flight.id, flightNumber: flight.flightNumber },
+    aircraft:
+      aircraftId && registration && icaoTypeCode
+        ? { id: aircraftId, registration, icaoTypeCode }
+        : null,
+    sold: Object.values(soldByCabin(tallies.get(id) ?? [])).reduce(
+      (sum, count) => sum + count,
+      0,
+    ),
+    seatNumbersHeld: holders.length,
+    map: aircraftId ? seatMap(layout, holders, blocks) : null,
   };
 }

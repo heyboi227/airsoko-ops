@@ -1,14 +1,21 @@
 import { z } from "zod";
-import { instantSchema, localDateSchema } from "./primitives.ts";
+import { inventoryTotalsSchema } from "./booking.ts";
+import { cabinClassSchema } from "./enums.ts";
+import {
+  flightNumberSchema,
+  iataAirportCodeSchema,
+  idSchema,
+  instantSchema,
+  localDateSchema,
+} from "./primitives.ts";
 
 /**
  * The operational overview behind the dashboard.
  *
- * One deliberate choice runs through this shape: a section the system cannot
- * yet answer is `null`, never zero. "0 passengers checked in" and "we do not
- * track passengers yet" are different claims, and a dashboard that renders the
- * second as the first is lying to a controller. The client reads null and shows
- * what is missing and which phase supplies it.
+ * Every figure is derived from the flights, the fleet, the roster and the
+ * bookings when the page asks, through the same loaders and kernel functions
+ * the other screens read. A figure with nothing behind it is null, never zero:
+ * a load factor over no seats is not 0%.
  */
 
 /**
@@ -78,16 +85,54 @@ export const routePerformanceSchema = z.object({
 });
 export type RoutePerformance = z.infer<typeof routePerformanceSchema>;
 
-/**
- * A section that does not exist yet, and the phase that builds it. Rendered as
- * an explanation rather than an empty chart.
- */
-export const pendingSectionSchema = z.object({
-  available: z.literal(false),
-  arrivesInPhase: z.number().int(),
-  summary: z.string(),
+/** One service date's seats: what its flights have sold, against what they can carry. */
+export const loadByDateSchema = z.object({
+  date: localDateSchema,
+  /** The date's flights that count: operating, and carrying passengers. */
+  flights: z.number().int().nonnegative(),
+  capacity: z.number().int().nonnegative(),
+  sold: z.number().int().nonnegative(),
+  loadFactor: z.number().nonnegative().nullable(),
 });
-export type PendingSection = z.infer<typeof pendingSectionSchema>;
+export type LoadByDate = z.infer<typeof loadByDateSchema>;
+
+/** A flight sold past its seats in at least one cabin. */
+export const oversoldFlightSchema = z.object({
+  flightId: idSchema,
+  flightNumber: flightNumberSchema,
+  origin: iataAirportCodeSchema,
+  destination: iataAirportCodeSchema,
+  /** Passengers more than seats, cabin by cabin and then added. */
+  oversold: z.number().int().positive(),
+  /** The cabins sold past their seats, front of the aircraft first. */
+  cabins: z.array(cabinClassSchema),
+});
+export type OversoldFlight = z.infer<typeof oversoldFlightSchema>;
+
+/**
+ * The passenger picture for the operating day, over the day's flights that
+ * operate and carry passengers. A cancelled flight carries nobody, so its
+ * passengers are not expected; positioning, cargo and ferry flights sell no
+ * seats. Every seat figure is the inventory kernel's (decision 53), so the
+ * dashboard and the flight board cannot count a seat differently.
+ */
+export const passengerSummarySchema = inventoryTotalsSchema.extend({
+  available: z.literal(true),
+  /** The flights counted below. */
+  flights: z.number().int().nonnegative(),
+  /** Of those, how many count their planned type's seats, for want of an airframe. */
+  provisionalFlights: z.number().int().nonnegative(),
+  /** Bookings with somebody travelling on one of them, each counted once. */
+  bookings: z.number().int().nonnegative(),
+  /** The day's oversold flights, the most oversold first. */
+  oversoldFlights: z.array(oversoldFlightSchema),
+  /**
+   * Seats sold by service date: the two days before, the day, and the six
+   * after. Past days are what flew; the days ahead are still selling.
+   */
+  trend: z.array(loadByDateSchema),
+});
+export type PassengerSummary = z.infer<typeof passengerSummarySchema>;
 
 /**
  * The crew picture for the operating day. Every figure is derived: status from
@@ -128,8 +173,7 @@ export const dashboardSchema = z.object({
   movements: z.array(movementSchema),
   routes: z.array(routePerformanceSchema),
 
-  /** Null once Phase 6 lands bookings. */
-  passengers: pendingSectionSchema,
+  passengers: passengerSummarySchema,
   crew: crewSummarySchema,
 });
 export type Dashboard = z.infer<typeof dashboardSchema>;

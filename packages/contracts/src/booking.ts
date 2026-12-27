@@ -13,7 +13,13 @@ import {
   type SeatStatus,
   type SsrCode,
 } from "./enums.ts";
-import { idSchema, instantSchema, localDateSchema, pnrSchema } from "./primitives.ts";
+import {
+  flightNumberSchema,
+  idSchema,
+  instantSchema,
+  localDateSchema,
+  pnrSchema,
+} from "./primitives.ts";
 
 /**
  * Bookings, the passengers on them, and the seats they hold.
@@ -283,15 +289,33 @@ export const cabinInventorySchema = inventoryFiguresSchema.extend({
 });
 export type CabinInventory = z.infer<typeof cabinInventorySchema>;
 
-export const flightInventorySchema = z.object({
-  capacitySource: capacitySourceSchema,
-  /** True when the flight is selling against its planned type rather than a tail. */
-  provisional: z.boolean(),
+/** The seat figures by cabin, and their total: for one flight, or for several added up. */
+export const inventoryTotalsSchema = z.object({
   /** Every cabin with seats to sell or passengers in it, front of the aircraft first. */
   cabins: z.array(cabinInventorySchema),
   total: inventoryFiguresSchema,
 });
+export type InventoryTotals = z.infer<typeof inventoryTotalsSchema>;
+
+export const flightInventorySchema = inventoryTotalsSchema.extend({
+  capacitySource: capacitySourceSchema,
+  /** True when the flight is selling against its planned type rather than a tail. */
+  provisional: z.boolean(),
+});
 export type FlightInventory = z.infer<typeof flightInventorySchema>;
+
+/**
+ * How full a flight is, in one line: the total of its inventory, and where its
+ * capacity comes from. Every flight carries it, so the board, the live drawer
+ * and the flight page read one figure rather than each counting its own. It is
+ * read under `flight:read`: seat counts are, and the people in the seats are
+ * not in it.
+ */
+export const flightLoadSchema = inventoryFiguresSchema.extend({
+  capacitySource: capacitySourceSchema,
+  provisional: z.boolean(),
+});
+export type FlightLoad = z.infer<typeof flightLoadSchema>;
 
 // --- The seat map -----------------------------------------------------------------
 
@@ -359,3 +383,24 @@ export const seatMapSchema = z.object({
   ),
 });
 export type SeatMap = z.infer<typeof seatMapSchema>;
+
+/**
+ * One flight's seat map, as `GET /api/flights/:id/seat-map` sends it: read
+ * only, and without a name in it (see `seatMapSeatSchema`).
+ */
+export const flightSeatMapSchema = z.object({
+  flight: z.object({ id: idSchema, flightNumber: flightNumberSchema }),
+  /** The airframe the map draws. Null until one is assigned, and then there is no map. */
+  aircraft: z
+    .object({ id: idSchema, registration: z.string(), icaoTypeCode: z.string() })
+    .nullable(),
+  /** The flight's sold seats, as its inventory counts them. */
+  sold: z.number().int().nonnegative(),
+  /**
+   * Passengers holding a seat number, whether or not this airframe has the
+   * seat. Without an airframe, these are the seats the next one is asked for.
+   */
+  seatNumbersHeld: z.number().int().nonnegative(),
+  map: seatMapSchema.nullable(),
+});
+export type FlightSeatMap = z.infer<typeof flightSeatMapSchema>;
