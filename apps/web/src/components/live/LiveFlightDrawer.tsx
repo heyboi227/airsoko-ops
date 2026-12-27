@@ -24,6 +24,7 @@ import { useAuth } from "../../auth/AuthContext.tsx";
 import { grouped } from "../../format.ts";
 import { seatLabel } from "../crew/crewParts.tsx";
 import { DelayChip, FlightStatusChip } from "../flight/FlightChips.tsx";
+import { PassengerLoad } from "../flight/FlightLoad.tsx";
 import { CloseIcon } from "../icons.tsx";
 
 function utc(value: string | null) {
@@ -205,15 +206,13 @@ export function LiveFlightDrawer({
             </>
           )}
         </Box>
+        <PassengerLoad flight={f} />
         <Typography variant="body2">
           Departure: terminal {f.origin.terminal ?? "—"}, gate {f.origin.gate ?? "—"}
           <br />
           Arrival: terminal {f.destination.terminal ?? "—"}, gate {f.destination.gate ?? "—"}
         </Typography>
         {can("crew:read") ? <CrewOnBoard flightId={f.id} /> : null}
-        <Typography variant="caption" color="text.secondary">
-          Passenger load and available seats arrive in Phase 6.
-        </Typography>
         <Typography variant="caption" color="text.secondary">
           Observed {utc(t.observedAt)} UTC
         </Typography>

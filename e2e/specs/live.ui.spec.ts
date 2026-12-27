@@ -46,6 +46,13 @@ test.describe("Scenario E: live flight selection", () => {
       const crew = page.getByTestId("live-crew");
       await expect(crew).toContainText("Nobody rostered.");
       await expect(crew.getByText(/^\d+ open$/)).toBeVisible();
+      // And how full it is, with the way through to the cabins.
+      const load = page.getByTestId("live-load");
+      await expect(load).toContainText(/\d+ of \d+ seats sold/);
+      await expect(load.getByRole("link", { name: "Cabins and seat map" })).toHaveAttribute(
+        "href",
+        `/flights/${fixture.id}#passengers`,
+      );
       const longitude = await marker.getAttribute("data-longitude");
       await expect(marker).not.toHaveAttribute("data-longitude", longitude!);
       await expect(marker.locator("svg")).toHaveAttribute("style", /rotate\(/);

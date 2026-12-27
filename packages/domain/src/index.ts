@@ -10,6 +10,7 @@ export * from "./flights.ts";
 export * from "./telemetry.ts";
 export * from "./amenities.ts";
 export * from "./inventory.ts";
+export * from "./seat-layout.ts";
 export * from "./bookings.ts";
 export * from "./rules/airport.ts";
 export * from "./rules/aircraft.ts";

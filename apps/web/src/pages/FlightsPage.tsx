@@ -36,6 +36,7 @@ import {
 } from "../components/flight/FlightChips.tsx";
 import { DayTimeline } from "../components/flight/DayTimeline.tsx";
 import { FlightFormDialog } from "../components/flight/FlightFormDialog.tsx";
+import { LoadCell } from "../components/flight/FlightLoad.tsx";
 import { AddIcon, ChevronLeftIcon, ChevronRightIcon, TodayIcon } from "../components/icons.tsx";
 
 /**
@@ -315,7 +316,8 @@ export function FlightsPage() {
       ) : (
         <Paper variant="outlined">
           <TableContainer sx={{ overflowX: "auto" }}>
-            <Table size="small" stickyHeader>
+            {/* Eleven columns: the tighter padding fits them beside the menu at 1366 px. */}
+            <Table size="small" stickyHeader sx={{ "& .MuiTableCell-root": { px: 1.5 } }}>
               <TableHead>
                 <TableRow>
                   <TableCell>Flight</TableCell>
@@ -324,6 +326,7 @@ export function FlightsPage() {
                   <TableCell>On</TableCell>
                   <TableCell>Status</TableCell>
                   <TableCell>Aircraft</TableCell>
+                  <TableCell align="right">Load</TableCell>
                   <TableCell>Gate</TableCell>
                   <TableCell align="right">Block</TableCell>
                   <TableCell align="right">Distance</TableCell>
@@ -334,7 +337,7 @@ export function FlightsPage() {
                 {query.isLoading
                   ? Array.from({ length: 10 }, (_, index) => (
                       <TableRow key={index}>
-                        {Array.from({ length: 10 }, (__, cell) => (
+                        {Array.from({ length: 11 }, (__, cell) => (
                           <TableCell key={cell}>
                             <Skeleton variant="text" />
                           </TableCell>
@@ -345,7 +348,7 @@ export function FlightsPage() {
 
                 {!query.isLoading && items.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={10}>
+                    <TableCell colSpan={11}>
                       <Stack sx={{ alignItems: "center", py: 5 }} spacing={1}>
                         <Typography variant="subtitle2">
                           No flights match these filters
@@ -415,6 +418,9 @@ export function FlightsPage() {
                           </Typography>
                         </Tooltip>
                       )}
+                    </TableCell>
+                    <TableCell align="right">
+                      <LoadCell flight={flight} />
                     </TableCell>
                     <TableCell>
                       <Typography variant="caption">

@@ -3,6 +3,7 @@ import { Box, Paper, Stack, Tooltip, Typography } from "@mui/material";
 import { alpha, type Theme } from "@mui/material/styles";
 import type { FlightStatus, FlightSummary } from "@airsoko/contracts";
 import { FLIGHT_STATUS_LABELS } from "@airsoko/domain";
+import { loadLine } from "./FlightLoad.tsx";
 
 /**
  * The operating day, by airframe.
@@ -234,6 +235,7 @@ export function DayTimeline({
                   const end = hoursFrom(dayStart, flight.scheduledArrival) - first;
                   const left = start * HOUR_WIDTH;
                   const barWidth = Math.max(18, (end - start) * HOUR_WIDTH);
+                  const load = loadLine(flight);
 
                   return (
                     <Tooltip
@@ -252,6 +254,7 @@ export function DayTimeline({
                             {FLIGHT_STATUS_LABELS[flight.status]}
                             {flight.delayed ? ` · ${flight.delayMinutes} minutes late` : ""}
                           </Typography>
+                          {load ? <Typography variant="caption">{load}</Typography> : null}
                         </Stack>
                       }
                     >
