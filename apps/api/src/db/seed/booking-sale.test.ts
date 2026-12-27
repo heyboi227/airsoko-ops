@@ -247,6 +247,8 @@ describe.each(CASES)("the seeded bookings for $reference", ({ reference, now }) 
     return found;
   };
 
+  // Two more whole sales, each compared row by row: 3 to 6 s depending on the
+  // machine, which is either side of vitest's 5 s default.
   it("is the same sale every time, whatever order the rows come in", () => {
     const again = buildSeededSale(inputFor(reference, now));
     expect(rowsOf(again)).toEqual(rowsOf(sale));
@@ -260,7 +262,7 @@ describe.each(CASES)("the seeded bookings for $reference", ({ reference, now }) 
       ),
     });
     expect(rowsOf(shuffled)).toEqual(rowsOf(sale));
-  });
+  }, 30_000);
 
   it("gives every row the seed's marker and a distinct id", () => {
     const tables = [
