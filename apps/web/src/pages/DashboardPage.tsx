@@ -21,21 +21,25 @@ import {
 } from "@mui/material";
 import { Link as RouterLink } from "react-router-dom";
 import { BarChart } from "@mui/x-charts/BarChart";
-import type { CrewSummary, Dashboard } from "@airsoko/contracts";
+import {
+  CABIN_CLASS_LABELS,
+  type CrewSummary,
+  type Dashboard,
+  type LoadByDate,
+  type PassengerSummary,
+} from "@airsoko/contracts";
+import { formatLocalDate } from "@airsoko/domain";
 import { ApiRequestError, apiRequest } from "../api/client.ts";
 import { useAuth } from "../auth/AuthContext.tsx";
-import { grouped } from "../format.ts";
+import { infantsOnLaps } from "../components/flight/FlightLoad.tsx";
+import { grouped, percent } from "../format.ts";
 
 /**
  * The operational overview for today.
  *
- * Every figure is derived from the flights themselves -- nothing about the
- * operation is stored twice, so there is no path by which this page and the
- * flight list can disagree.
- *
- * Sections the system cannot answer yet say so and name the phase that builds
- * them. A zero would be a different claim from "not tracked", and a controller
- * reading "0 passengers checked in" would be misled.
+ * Every figure is derived from the flights, the roster and the bookings --
+ * nothing about the operation is stored twice, so there is no path by which this
+ * page and the flight list can disagree.
  */
 
 /**
@@ -54,6 +58,39 @@ const SERIES = {
   light: { departures: "#0f6ea8", arrivals: "#c07a10" },
   dark: { departures: "#3f95cc", arrivals: "#bf8722" },
 } as const;
+
+/**
+ * The two parts of each day's seats on the trend chart, and the ink of the
+ * figure written on the first. Only "sold" is a series: the grey is the seats
+ * that were not, context rather than a second measure, so it is kept quiet. The
+ * pair passed the palette checker's CVD separation and 3:1 contrast on both
+ * surfaces.
+ */
+const TREND = {
+  light: { sold: "#0f5f8f", unsold: "#8494a1", label: "#ffffff" },
+  dark: { sold: "#3d9ad1", unsold: "#5a6b78", label: "#0c1319" },
+} as const;
+
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
+/** "2026-12-25" as "25 Dec": read from the date itself, so no zone can move it. */
+function dayLabel(date: string): string {
+  const [, month, day] = date.split("-").map(Number) as [number, number, number];
+  return `${day} ${MONTHS[month - 1]}`;
+}
 
 function StatTile({
   label,
@@ -116,29 +153,219 @@ function StatTile({
   );
 }
 
-/** A section that does not exist yet. Named, not blanked. */
-function PendingPanel({
-  title,
-  phase,
-  summary,
+/**
+ * Seats sold on each service date against the seats there were, past days and
+ * days still selling alike.
+ */
+function LoadTrend({
+  trend,
+  date,
+  hubTimeZone,
 }: {
-  title: string;
-  phase: number;
-  summary: string;
+  trend: readonly LoadByDate[];
+  date: string;
+  hubTimeZone: string;
 }) {
+  const theme = useTheme();
+  const colours = theme.palette.mode === "dark" ? TREND.dark : TREND.light;
+  // "Today" only when the dashboard's day is the hub's day now.
+  const isToday = date === formatLocalDate(new Date().toISOString(), hubTimeZone);
+  const labels = trend.map((day) =>
+    isToday && day.date === date ? `${dayLabel(day.date)} · today` : dayLabel(day.date),
+  );
+  const described = trend
+    .map(
+      (day) =>
+        `${dayLabel(day.date)} ${day.loadFactor === null ? "no seats" : percent(day.loadFactor)}`,
+    )
+    .join(", ");
+
   return (
-    <Paper variant="outlined" sx={{ p: 2.5, height: "100%" }}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
-        <Typography variant="subtitle2">{title}</Typography>
-        <Chip label={`Phase ${phase}`} size="small" variant="outlined" />
+    <Paper variant="outlined" sx={{ p: 2.5, minWidth: 0 }}>
+      <Typography variant="subtitle2">Seats sold by service date</Typography>
+      <Typography variant="caption" sx={{ color: "text.secondary" }}>
+        Operating passenger flights. Past days are what flew; the days ahead are still selling.
+      </Typography>
+      <Box role="img" aria-label={`Seats sold by service date: ${described}`} sx={{ mt: 1 }}>
+        <BarChart
+          height={300}
+          xAxis={[{ data: labels, scaleType: "band" }]}
+          yAxis={[
+            {
+              label: "Seats",
+              width: "auto",
+              valueFormatter: (value: number) => grouped(value),
+            },
+          ]}
+          series={[
+            {
+              data: trend.map((day) => day.sold),
+              label: "Seats sold",
+              stack: "seats",
+              color: colours.sold,
+              valueFormatter: (value, { dataIndex }) =>
+                value === null
+                  ? "—"
+                  : `${grouped(value)} (${percent(trend[dataIndex]?.loadFactor ?? null)})`,
+              barLabel: ({ dataIndex }, { bar }) => {
+                const day = trend[dataIndex];
+                // Only where the figure fits inside the bar.
+                if (!day || day.capacity === 0 || bar.height < 18 || bar.width < 32) {
+                  return null;
+                }
+                return percent(day.loadFactor);
+              },
+            },
+            {
+              data: trend.map((day) => Math.max(0, day.capacity - day.sold)),
+              label: "Unsold seats",
+              stack: "seats",
+              color: colours.unsold,
+              valueFormatter: (value) => (value === null ? "—" : grouped(value)),
+            },
+          ]}
+          margin={{ left: 8, right: 8, top: 8, bottom: 8 }}
+          borderRadius={4}
+          sx={{
+            // A gap in the surface colour, so the two parts read apart.
+            "& .MuiBarChart-element": {
+              stroke: theme.palette.background.paper,
+              strokeWidth: 2,
+            },
+            "& .MuiBarChart-label": { fill: colours.label, fontWeight: 600 },
+          }}
+        />
+      </Box>
+    </Paper>
+  );
+}
+
+/** Links on the panel: the first few oversold flights, and how many more. */
+const OVERSOLD_LINKED = 5;
+
+/** The day's passengers, and how full the day's flights are. */
+function PassengersPanel({ passengers, date }: { passengers: PassengerSummary; date: string }) {
+  const { total, oversoldFlights, provisionalFlights } = passengers;
+  const figures: [string, number, string][] = [
+    [
+      "Expected",
+      total.sold,
+      total.infants > 0
+        ? `plus ${infantsOnLaps(total.infants)}`
+        : `on ${grouped(passengers.flights)} flight${passengers.flights === 1 ? "" : "s"}`,
+    ],
+    [
+      "Checked in",
+      total.checkedIn,
+      total.sold > 0
+        ? `${percent(total.checkedIn / total.sold)} of expected`
+        : "nobody expected",
+    ],
+    ["Bookings", passengers.bookings, "on the day's flights"],
+    ["Standby", total.standby, "holding no seat"],
+  ];
+
+  return (
+    <Paper variant="outlined" sx={{ p: 2.5, minWidth: 0 }} data-testid="dashboard-passengers">
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{ alignItems: "center", justifyContent: "space-between", mb: 1.5 }}
+      >
+        <Typography variant="subtitle2">Passengers</Typography>
+        <Button size="small" component={RouterLink} to={`/flights?date=${date}`}>
+          Flight board
+        </Button>
       </Stack>
-      <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        {summary}
-      </Typography>
-      <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 1.5 }}>
-        Shown as unavailable rather than zero — the difference matters when you are reading a
-        board.
-      </Typography>
+      <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
+        {figures.map(([label, value, detail]) => (
+          <Box key={label}>
+            <Typography variant="caption" sx={{ color: "text.secondary", display: "block" }}>
+              {label}
+            </Typography>
+            <Typography sx={{ fontSize: "1.4rem", fontWeight: 650, lineHeight: 1.2 }}>
+              {grouped(value)}
+            </Typography>
+            <Typography variant="caption" sx={{ color: "text.secondary" }}>
+              {detail}
+            </Typography>
+          </Box>
+        ))}
+      </Box>
+
+      <Divider sx={{ my: 1.5 }} />
+
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{ alignItems: "baseline", justifyContent: "space-between" }}
+      >
+        <Typography variant="subtitle2">Load factor {percent(total.loadFactor)}</Typography>
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+          {grouped(total.sold)} of {grouped(total.capacity)} seats
+        </Typography>
+      </Stack>
+      <Stack spacing={0.75} sx={{ mt: 1 }}>
+        {passengers.cabins.map((cabin) => (
+          <Box key={cabin.cabinClass}>
+            <Stack
+              direction="row"
+              spacing={1}
+              sx={{ alignItems: "baseline", justifyContent: "space-between" }}
+            >
+              <Typography variant="body2">
+                {CABIN_CLASS_LABELS[cabin.cabinClass]} · {percent(cabin.loadFactor)}
+              </Typography>
+              <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                {grouped(cabin.sold)} of {grouped(cabin.capacity)}
+              </Typography>
+            </Stack>
+            <LinearProgress
+              aria-hidden
+              variant="determinate"
+              value={Math.min(100, (cabin.loadFactor ?? 0) * 100)}
+              sx={{ height: 4, borderRadius: 2, mt: 0.25 }}
+            />
+          </Box>
+        ))}
+      </Stack>
+
+      <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap", mt: 1.5 }}>
+        {oversoldFlights.length === 0 ? (
+          <Chip size="small" color="success" variant="outlined" label="No flight oversold" />
+        ) : (
+          oversoldFlights
+            .slice(0, OVERSOLD_LINKED)
+            .map((flight) => (
+              <Chip
+                key={flight.flightId}
+                size="small"
+                color="error"
+                component={RouterLink}
+                to={`/flights/${flight.flightId}#passengers`}
+                clickable
+                label={`${flight.flightNumber} +${grouped(flight.oversold)}`}
+              />
+            ))
+        )}
+        {oversoldFlights.length > OVERSOLD_LINKED ? (
+          <Chip
+            size="small"
+            variant="outlined"
+            color="error"
+            label={`+${grouped(oversoldFlights.length - OVERSOLD_LINKED)} more`}
+          />
+        ) : null}
+        {provisionalFlights > 0 ? (
+          <Tooltip title="These flights have no aircraft yet, so they count their planned type's seats.">
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`${grouped(provisionalFlights)} on planned seats`}
+            />
+          </Tooltip>
+        ) : null}
+      </Stack>
     </Paper>
   );
 }
@@ -536,6 +763,17 @@ export function DashboardPage() {
           <Box
             sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "2fr 1fr" }, gap: 2 }}
           >
+            <LoadTrend
+              trend={data.passengers.trend}
+              date={data.date}
+              hubTimeZone={data.hubTimeZone}
+            />
+            <PassengersPanel passengers={data.passengers} date={data.date} />
+          </Box>
+
+          <Box
+            sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "2fr 1fr" }, gap: 2 }}
+          >
             <Paper variant="outlined" sx={{ minWidth: 0 }}>
               <Box sx={{ p: 2.5, pb: 1 }}>
                 <Typography variant="subtitle2">Busiest routes</Typography>
@@ -579,14 +817,7 @@ export function DashboardPage() {
               </TableContainer>
             </Paper>
 
-            <Stack spacing={2}>
-              <PendingPanel
-                title="Passengers and load factor"
-                phase={data.passengers.arrivesInPhase}
-                summary={data.passengers.summary}
-              />
-              <CrewPanel crew={data.crew} date={data.date} canOpen={can("crew:read")} />
-            </Stack>
+            <CrewPanel crew={data.crew} date={data.date} canOpen={can("crew:read")} />
           </Box>
         </Stack>
       )}

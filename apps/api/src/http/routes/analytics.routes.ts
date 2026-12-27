@@ -5,6 +5,7 @@ import { DEFAULT_POLICY, formatLocalDate, partsInZone } from "@airsoko/domain";
 import { db } from "../../db/client.ts";
 import { airports, flightInstances, routes } from "../../db/schema/index.ts";
 import { loadFleet } from "../../fleet/state.ts";
+import { loadPassengerSummary } from "../../bookings/summary.ts";
 import { loadCrewSummary } from "../../crew/summary.ts";
 import { requireAuth, requirePermission } from "../auth.ts";
 import { ApiProblem } from "../errors.ts";
@@ -12,9 +13,11 @@ import { ApiProblem } from "../errors.ts";
 /**
  * The dashboard's numbers.
  *
- * Computed in the database rather than by loading a day of flights and
- * counting in JavaScript: this runs on every dashboard open, and the aggregates
- * are exactly what Postgres is for.
+ * Flights, movements and routes are counted in the database rather than by
+ * loading a day of flights and counting in JavaScript: this runs on every
+ * dashboard open, and those aggregates are exactly what Postgres is for. Fleet,
+ * crew and passengers are read through the loaders and kernel functions their
+ * own pages use, because what they count is a rule (decisions 47 and 53).
  *
  * Every figure here is derived. Nothing about the operation is stored twice, so
  * there is no path by which the dashboard and the flight list can disagree.
@@ -191,6 +194,13 @@ analyticsRouter.get(
       .orderBy(sql`3 desc`)
       .limit(8);
 
+    // --- Passengers and crew ------------------------------------------------
+    // Each is its own set of queries, so neither waits for the other.
+    const [passengers, crew] = await Promise.all([
+      loadPassengerSummary(date),
+      loadCrewSummary(date, now),
+    ]);
+
     const payload: Dashboard = {
       date,
       generatedAt: now,
@@ -235,13 +245,8 @@ analyticsRouter.get(
       },
       movements,
       routes: routeRows,
-      passengers: {
-        available: false,
-        arrivesInPhase: 6,
-        summary:
-          "Expected and checked-in passengers, seats sold and load factor by cabin arrive with bookings.",
-      },
-      crew: await loadCrewSummary(date, now),
+      passengers,
+      crew,
     };
 
     res.json(payload);
