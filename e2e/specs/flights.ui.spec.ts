@@ -423,7 +423,9 @@ test.describe("Scenario A: aircraft reassignment", () => {
       await page.getByRole("row").nth(index).click();
       await expect(page.getByRole("heading", { name: /^SO\d+$/ })).toBeVisible();
       await page.getByRole("button", { name: "Change aircraft" }).click();
-      await expect(page.getByRole("columnheader", { name: "Checks" })).toBeVisible();
+      // The tally, not the table's header: the header is there while the list
+      // still loads, and the offer comes with the list.
+      await expect(page.getByText(/^\d+ clear · \d+ with warnings/)).toBeVisible();
       if (await offer.isVisible()) break;
       await page.getByRole("button", { name: "Close" }).click();
     }
