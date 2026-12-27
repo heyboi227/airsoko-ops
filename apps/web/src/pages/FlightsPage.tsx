@@ -184,10 +184,13 @@ export function FlightsPage() {
       ) : null}
 
       <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+        {/* No breakpoint: the bar wraps where its fields run out of room, because the menu
+            takes a share of the window that a breakpoint cannot see. */}
         <Stack
-          direction={{ xs: "column", lg: "row" }}
+          direction="row"
           spacing={2}
-          sx={{ alignItems: { lg: "center" } }}
+          useFlexGap
+          sx={{ flexWrap: "wrap", alignItems: "center" }}
         >
           <Stack direction="row" spacing={0.5} sx={{ alignItems: "center" }}>
             <IconButton
@@ -231,7 +234,7 @@ export function FlightsPage() {
             placeholder="Flight, registration, city or BEG-VIE"
             value={search}
             onChange={(event) => setFilter("search", event.target.value)}
-            sx={{ minWidth: 240 }}
+            sx={{ width: 240 }}
           />
           <TextField
             select
@@ -252,7 +255,7 @@ export function FlightsPage() {
             placeholder="BEG"
             value={airportIata}
             onChange={(event) => setFilter("airportIata", event.target.value.toUpperCase())}
-            sx={{ minWidth: 110 }}
+            sx={{ width: 110 }}
             slotProps={{ htmlInput: { maxLength: 3 } }}
           />
           <TextField
@@ -269,26 +272,30 @@ export function FlightsPage() {
               </MenuItem>
             ))}
           </TextField>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={delayedOnly}
-                onChange={(event) => setFilter("delayedOnly", event.target.checked ? "1" : "")}
-              />
-            }
-            label="Delayed"
-          />
-          <FormControlLabel
-            control={
-              <Switch
-                checked={unassignedOnly}
-                onChange={(event) =>
-                  setFilter("unassignedOnly", event.target.checked ? "1" : "")
-                }
-              />
-            }
-            label="No aircraft"
-          />
+          <Stack direction="row" spacing={2} useFlexGap>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={delayedOnly}
+                  onChange={(event) =>
+                    setFilter("delayedOnly", event.target.checked ? "1" : "")
+                  }
+                />
+              }
+              label="Delayed"
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={unassignedOnly}
+                  onChange={(event) =>
+                    setFilter("unassignedOnly", event.target.checked ? "1" : "")
+                  }
+                />
+              }
+              label="No aircraft"
+            />
+          </Stack>
         </Stack>
       </Paper>
 
