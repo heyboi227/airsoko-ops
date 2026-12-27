@@ -5,10 +5,12 @@ import {
   type CapacitySource,
   type CouponStatus,
   type FlightInventory,
+  type FlightLoad,
   type FlightType,
   type Id,
   type Instant,
   type InventoryFigures,
+  type InventoryTotals,
   type PassengerType,
   type SeatMap,
   type SeatMapSeat,
@@ -21,8 +23,8 @@ import type { OperationalPolicy } from "./policy.ts";
  * everyone sits.
  *
  * Every figure a screen or a rule shows about seats comes from here -- the
- * flight page's cabins, the capacity rule's "sold", and later the board, the
- * live drawer and the dashboard -- so none of them can count a seat
+ * flight page's cabins and seat map, the capacity rule's "sold", the board,
+ * the live drawer and the dashboard -- so none of them can count a seat
  * differently from the others (decision 47 is the same discipline for crew).
  * The loaders gather coupons, seats and blocks; this decides what they mean.
  *
@@ -259,29 +261,63 @@ export function flightInventory(input: InventoryInput): FlightInventory {
     });
   }
 
-  const sum = (pick: (figures: InventoryFigures) => number) =>
-    cabins.reduce((total, cabin) => total + pick(cabin), 0);
-  const capacity = sum((cabin) => cabin.capacity);
-  const sold = sum((cabin) => cabin.sold);
-
   return {
     capacitySource: input.capacity.source,
     provisional: input.capacity.source === "planned_type",
     cabins,
-    total: {
-      capacity,
-      sold,
-      blocked: sum((cabin) => cabin.blocked),
-      available: sum((cabin) => cabin.available),
-      checkedIn: sum((cabin) => cabin.checkedIn),
-      standby: sum((cabin) => cabin.standby),
-      infants: sum((cabin) => cabin.infants),
-      // Per cabin, then added: a spare business seat does not seat an
-      // economy passenger, so it does not offset an economy shortfall.
-      oversold: sum((cabin) => cabin.oversold),
-      loadFactor: loadFactorOf(sold, capacity),
-    },
+    total: totalFigures(cabins),
   };
+}
+
+/**
+ * Figures added up: a flight's from its cabins, or a day's from its flights'
+ * cabins. Oversold is added cabin by cabin, because a spare business seat does
+ * not seat an economy passenger, and a spare seat on one flight does not seat
+ * anybody on another. The load factor is worked out from the sums, never
+ * averaged, so a small full cabin does not count as much as a large empty one.
+ */
+function totalFigures(figures: readonly InventoryFigures[]): InventoryFigures {
+  const sum = (pick: (figures: InventoryFigures) => number) =>
+    figures.reduce((total, each) => total + pick(each), 0);
+  const capacity = sum((each) => each.capacity);
+  const sold = sum((each) => each.sold);
+
+  return {
+    capacity,
+    sold,
+    blocked: sum((each) => each.blocked),
+    available: sum((each) => each.available),
+    checkedIn: sum((each) => each.checkedIn),
+    standby: sum((each) => each.standby),
+    infants: sum((each) => each.infants),
+    oversold: sum((each) => each.oversold),
+    loadFactor: loadFactorOf(sold, capacity),
+  };
+}
+
+/** How full a flight is, in one line: what the board and the live drawer show. */
+export function flightLoad(inventory: FlightInventory): FlightLoad {
+  return {
+    ...inventory.total,
+    capacitySource: inventory.capacitySource,
+    provisional: inventory.provisional,
+  };
+}
+
+/**
+ * Several flights' figures as one: a day's seats by cabin, as the dashboard
+ * reads them. Each cabin is added across the flights, so a cabin only some of
+ * them have is measured against the seats those flights have. No flights is
+ * no cabins, and a load factor of null rather than zero.
+ */
+export function combineInventories(inventories: readonly InventoryTotals[]): InventoryTotals {
+  const cabins = CABIN_CLASSES.flatMap((cabinClass): CabinInventory[] => {
+    const figures = inventories.flatMap((inventory) =>
+      inventory.cabins.filter((cabin) => cabin.cabinClass === cabinClass),
+    );
+    return figures.length > 0 ? [{ cabinClass, ...totalFigures(figures) }] : [];
+  });
+  return { cabins, total: totalFigures(cabins) };
 }
 
 // --- Seats ------------------------------------------------------------------
@@ -329,7 +365,7 @@ export interface SeatedCoupon {
  * label the airframe does not have takes nothing off sale.
  */
 export function seatsOffSale(
-  seats: readonly LayoutSeat[],
+  seats: readonly Pick<LayoutSeat, "label" | "cabinClass" | "isServiceable">[],
   blocks: readonly Pick<SeatBlockFacts, "seatLabel">[],
 ): Partial<Record<CabinClass, number>> {
   const blocked = new Set(blocks.map((block) => block.seatLabel));

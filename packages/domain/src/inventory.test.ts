@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { CabinClass, CouponStatus, PassengerType } from "@airsoko/contracts";
 import { DEFAULT_POLICY, type OperationalPolicy } from "./policy.ts";
 import {
+  combineInventories,
   compareSeatLabels,
   flightCapacity,
   flightInventory,
+  flightLoad,
   isSold,
   plannedTypeLayout,
   remapSeats,
@@ -20,6 +22,7 @@ import {
   type SeatBlockFacts,
   type SeatHolder,
   type SeatedCoupon,
+  type SeatsByCabin,
 } from "./inventory.ts";
 
 const NO_HOLD_BACK: OperationalPolicy = {
@@ -416,6 +419,134 @@ describe("flightInventory", () => {
       infants: 0,
       oversold: 0,
       loadFactor: null,
+    });
+  });
+});
+
+describe("flightLoad", () => {
+  it("is the flight's total, with where its capacity comes from and no cabins", () => {
+    const inventory = flightInventory({
+      capacity: { source: "planned_type", seatsByCabin: { business: 16, economy: 132 } },
+      coupons: [tally("economy", "confirmed", 30)],
+      policy: DEFAULT_POLICY,
+    });
+
+    expect(flightLoad(inventory)).toEqual({
+      ...inventory.total,
+      capacitySource: "planned_type",
+      provisional: true,
+    });
+  });
+});
+
+describe("combineInventories", () => {
+  /** One flight with these seats and passengers, and nothing held back. */
+  function sector(seatsByCabin: SeatsByCabin, coupons: CouponTally[] = []) {
+    return flightInventory({
+      capacity: { source: "aircraft", seatsByCabin },
+      coupons,
+      policy: NO_HOLD_BACK,
+    });
+  }
+
+  it("adds each cabin across the flights, including one only some of them have", () => {
+    const day = combineInventories([
+      sector({ economy: 72 }, [tally("economy", "confirmed", 50)]),
+      sector({ business: 16, economy: 132 }, [
+        tally("business", "checked_in", 10),
+        tally("economy", "confirmed", 100),
+        tally("economy", "confirmed", 2, "infant"),
+        tally("economy", "standby", 3),
+      ]),
+    ]);
+
+    expect(day.cabins).toEqual([
+      {
+        cabinClass: "business",
+        capacity: 16,
+        sold: 10,
+        blocked: 0,
+        available: 6,
+        checkedIn: 10,
+        standby: 0,
+        infants: 0,
+        oversold: 0,
+        loadFactor: 0.625,
+      },
+      {
+        cabinClass: "economy",
+        capacity: 204,
+        sold: 150,
+        blocked: 0,
+        available: 54,
+        checkedIn: 0,
+        standby: 3,
+        infants: 2,
+        oversold: 0,
+        loadFactor: 0.7353,
+      },
+    ]);
+    expect(day.total).toEqual({
+      capacity: 220,
+      sold: 160,
+      blocked: 0,
+      available: 60,
+      checkedIn: 10,
+      standby: 3,
+      infants: 2,
+      oversold: 0,
+      loadFactor: 0.7273,
+    });
+  });
+
+  it("works the load factor out from the sums, not by averaging the flights'", () => {
+    const day = combineInventories([
+      sector({ economy: 10 }, [tally("economy", "confirmed", 10)]),
+      sector({ economy: 190 }, [tally("economy", "confirmed", 38)]),
+    ]);
+
+    // 48 of 200 seats, not the 60% half-way between a full flight and a fifth-full one.
+    expect(day.total.loadFactor).toBe(0.24);
+    expect(day.cabins[0]?.loadFactor).toBe(0.24);
+  });
+
+  it("does not let one flight's spare seats offset another's oversold cabin", () => {
+    const day = combineInventories([
+      sector({ economy: 100 }, [tally("economy", "confirmed", 103)]),
+      sector({ economy: 100 }, [tally("economy", "confirmed", 40)]),
+    ]);
+
+    expect(day.total).toMatchObject({ capacity: 200, sold: 143, available: 60, oversold: 3 });
+  });
+
+  it("brings the cabins out front to back, whatever order the flights come in", () => {
+    const day = combineInventories([
+      sector({ economy: 100 }),
+      sector({ premium_economy: 20 }),
+      sector({ business: 8 }),
+    ]);
+
+    expect(day.cabins.map((cabin) => cabin.cabinClass)).toEqual([
+      "business",
+      "premium_economy",
+      "economy",
+    ]);
+  });
+
+  it("has no cabins and no load factor when there are no flights", () => {
+    expect(combineInventories([])).toEqual({
+      cabins: [],
+      total: {
+        capacity: 0,
+        sold: 0,
+        blocked: 0,
+        available: 0,
+        checkedIn: 0,
+        standby: 0,
+        infants: 0,
+        oversold: 0,
+        loadFactor: null,
+      },
     });
   });
 });

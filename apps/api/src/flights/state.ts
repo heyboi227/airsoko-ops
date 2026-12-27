@@ -21,6 +21,7 @@ import {
   effectiveArrival,
   effectiveDeparture,
   expectedTimeline,
+  flightLoad,
   flightProgress,
   formatLocalDate,
   formatLocalTime,
@@ -46,10 +47,9 @@ import {
   type OverridableField,
 } from "@airsoko/contracts";
 import { db, type Executor } from "../db/client.ts";
-import { loadFlightInventory } from "../bookings/state.ts";
+import { loadFlightInventories, loadInstalledSeats } from "../bookings/state.ts";
 import {
   aircraft,
-  aircraftCabins,
   aircraftTypes,
   airports,
   amenities,
@@ -174,31 +174,37 @@ function baseQuery(executor: Executor) {
  */
 type FlightRow = Awaited<ReturnType<typeof baseQuery>>[number];
 
-/** Installed seats per aircraft, summed from the cabins. Never a stored total. */
-async function seatsByAircraft(
-  aircraftIds: readonly string[],
-  executor: Executor,
-): Promise<Map<string, { total: number; byCabin: Record<string, number> }>> {
-  const ids = [...new Set(aircraftIds)];
-  if (ids.length === 0) return new Map();
+/**
+ * What the summaries of these rows are worked out from besides the rows: each
+ * airframe's installed seats, and each flight's seat inventory. Both are loaded
+ * for all of the rows at once, so a board of a hundred flights asks the
+ * database no more questions than a board of one.
+ */
+async function loadSummaryFacts(rows: readonly FlightRow[], executor: Executor) {
+  const installed = await loadInstalledSeats(
+    rows.flatMap((row) => (row.aircraftId ? [row.aircraftId] : [])),
+    executor,
+  );
+  const inventories = await loadFlightInventories(
+    rows.map((row) => ({
+      id: row.id,
+      flightType: row.flightType,
+      aircraftId: row.aircraftId,
+      aircraftSeats: row.aircraftId ? (installed.get(row.aircraftId)?.byCabin ?? {}) : null,
+      plannedTypeCode: row.plannedTypeCode,
+    })),
+    executor,
+  );
+  return { installed, inventories };
+}
 
-  const rows = await executor
-    .select({
-      aircraftId: aircraftCabins.aircraftId,
-      cabinClass: aircraftCabins.cabinClass,
-      seatCount: aircraftCabins.seatCount,
-    })
-    .from(aircraftCabins)
-    .where(inArray(aircraftCabins.aircraftId, ids));
+type SummaryFacts = Awaited<ReturnType<typeof loadSummaryFacts>>;
 
-  const map = new Map<string, { total: number; byCabin: Record<string, number> }>();
-  for (const row of rows) {
-    const entry = map.get(row.aircraftId) ?? { total: 0, byCabin: {} };
-    entry.byCabin[row.cabinClass] = row.seatCount;
-    entry.total += row.seatCount;
-    map.set(row.aircraftId, entry);
-  }
-  return map;
+/** The row's inventory, which `loadSummaryFacts` loaded with the rest. */
+function inventoryOf(facts: SummaryFacts, flightId: string) {
+  const loaded = facts.inventories.get(flightId);
+  if (!loaded) throw new Error(`No seat inventory was loaded for flight ${flightId}.`);
+  return loaded;
 }
 
 function endpoint(
@@ -231,11 +237,7 @@ function endpoint(
   };
 }
 
-function toSummary(
-  row: FlightRow,
-  now: Instant,
-  seats: Map<string, { total: number; byCabin: Record<string, number> }>,
-): FlightSummary {
+function toSummary(row: FlightRow, now: Instant, facts: SummaryFacts): FlightSummary {
   const times = {
     scheduledDeparture: row.scheduledDeparture,
     estimatedDeparture: row.estimatedDeparture,
@@ -246,7 +248,7 @@ function toSummary(
   };
 
   const delayMinutes = departureDelayMinutes(times);
-  const installed = row.aircraftId ? seats.get(row.aircraftId) : undefined;
+  const installed = row.aircraftId ? facts.installed.get(row.aircraftId) : undefined;
 
   return {
     id: row.id,
@@ -320,6 +322,7 @@ function toSummary(
           }
         : null,
     plannedTypeCode: row.plannedTypeCode,
+    load: flightLoad(inventoryOf(facts, row.id).inventory),
 
     baggageCarousel: row.baggageCarousel,
     cancellationReason: row.cancellationReason,
@@ -396,12 +399,9 @@ export async function loadFlights(
     .orderBy(asc(flightInstances.scheduledDeparture), asc(flightInstances.flightNumber))
     .limit(query.limit);
 
-  const seats = await seatsByAircraft(
-    rows.map((row) => row.aircraftId).filter((id): id is string => id !== null),
-    executor,
-  );
+  const facts = await loadSummaryFacts(rows, executor);
 
-  let items = rows.map((row) => toSummary(row, now, seats));
+  let items = rows.map((row) => toSummary(row, now, facts));
 
   // Delay is derived, so it cannot be a WHERE clause without duplicating the
   // rule in SQL. Filtering here keeps one definition of "late".
@@ -441,13 +441,10 @@ export async function loadLiveFlights(
     .orderBy(asc(flightInstances.scheduledDeparture), asc(flightInstances.id))
     .limit(1001);
   const selected = rows.slice(0, 1000);
-  const seats = await seatsByAircraft(
-    selected.flatMap((row) => (row.aircraftId ? [row.aircraftId] : [])),
-    executor,
-  );
+  const facts = await loadSummaryFacts(selected, executor);
   return {
     items: selected.map((row) => ({
-      flight: toSummary(row, now, seats),
+      flight: toSummary(row, now, facts),
       domestic: row.originCountryCode === row.destinationCountryCode,
       serviceCeilingFt: row.serviceCeilingFt ?? 35_000,
     })),
@@ -473,24 +470,16 @@ export async function loadFlightDetail(
   const [row] = await baseQuery(executor).where(eq(flightInstances.id, id)).limit(1);
   if (!row) return null;
 
-  const seats = await seatsByAircraft(row.aircraftId ? [row.aircraftId] : [], executor);
-  const summary = toSummary(row, now, seats);
+  const facts = await loadSummaryFacts([row], executor);
+  const summary = toSummary(row, now, facts);
+  // The inventory the summary's load is the total of, so the two cannot differ.
+  const { inventory, soldByCabin } = inventoryOf(facts, row.id);
 
-  const [series, events, rotation, amenities, inventory] = await Promise.all([
+  const [series, events, rotation, amenities] = await Promise.all([
     row.scheduleId ? loadSeries(row.scheduleId, executor) : Promise.resolve(null),
     loadTimeline(id, summary, executor),
     row.aircraftId ? loadRotation(row.aircraftId, id, row.serviceDate, executor) : [],
     loadFlightAmenities(id, row.aircraftId, summary, executor),
-    loadFlightInventory(
-      {
-        id,
-        flightType: row.flightType,
-        aircraftId: row.aircraftId,
-        aircraftSeats: summary.aircraft?.seatsByCabin ?? null,
-        plannedTypeCode: row.plannedTypeCode,
-      },
-      executor,
-    ),
   ]);
 
   return {
@@ -499,14 +488,14 @@ export async function loadFlightDetail(
     timeline: events,
     amenities,
     inventory: {
-      ...inventory.inventory,
+      ...inventory,
       // What the airframe has installed, as the page has always said: the
       // cabins above are what the flight sells against.
       seatCapacity: summary.aircraft?.seatCapacity ?? 0,
       seatsByCabin: summary.aircraft?.seatsByCabin ?? {},
       // The same figures the aircraft-assignment rule reads, from the same kernel.
-      soldByCabin: inventory.soldByCabin,
-      sold: inventory.inventory.total.sold,
+      soldByCabin,
+      sold: inventory.total.sold,
     },
     rotation,
   };

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { flightInventorySchema } from "./booking.ts";
+import { flightInventorySchema, flightLoadSchema } from "./booking.ts";
 import {
   amenityScopeSchema,
   cabinClassSchema,
@@ -29,7 +29,7 @@ import {
  * page, the fleet's rotation panel and, in Phase 4, the map. Five consumers is
  * past the point where a shape should be written down once.
  *
- * Three things here are computed at the edge and never stored, and each has a
+ * Four things here are computed at the edge and never stored, and each has a
  * decision behind it:
  *
  *  - **Local times.** An instant is absolute; "07:45" belongs to an airport's
@@ -40,6 +40,9 @@ import {
  *    boarding *and* late -- see decision 4.
  *  - **Progress.** Where the flight is through its block, so the list and the
  *    map agree without either of them owning the arithmetic.
+ *  - **Load.** Seats sold against capacity, counted from the coupons by the
+ *    inventory kernel, so the board, the map and the flight page agree on how
+ *    full a flight is -- decisions 50 and 53.
  */
 
 // --- Edit scope ------------------------------------------------------------
@@ -161,6 +164,13 @@ export const flightSummarySchema = z.object({
   aircraft: flightAircraftSchema.nullable(),
   /** The type the pattern plans on, when the flight came from one. */
   plannedTypeCode: z.string().nullable(),
+
+  /**
+   * How full it is: the total of its seat figures, computed by the inventory
+   * kernel (decision 53). Cancelled flights carry it too, because their
+   * passengers are still booked until somebody moves them.
+   */
+  load: flightLoadSchema,
 
   baggageCarousel: z.string().nullable(),
   cancellationReason: z.string().nullable(),
