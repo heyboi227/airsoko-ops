@@ -6,7 +6,6 @@ import {
   aircraftServiceabilitySchema,
   booleanFlagSchema,
   cabinClassSchema,
-  idSchema,
   mutationOptionsSchema,
   SERVICEABILITY_LABELS,
   type CabinConfiguration,
@@ -597,7 +596,7 @@ fleetRouter.get(
   requireAuth,
   requirePermission("aircraft:read"),
   async (req, res) => {
-    const typeId = idSchema.parse(pathParam(req, "id"));
+    const typeId = pathParam(req, "id");
 
     const [type] = await db
       .select({ id: aircraftTypes.id, icaoTypeCode: aircraftTypes.icaoTypeCode })

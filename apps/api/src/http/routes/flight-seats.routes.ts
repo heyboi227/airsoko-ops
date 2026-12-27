@@ -1,5 +1,4 @@
 import { Router } from "express";
-import { idSchema } from "@airsoko/contracts";
 import { loadFlightSeatMap } from "../../bookings/state.ts";
 import { requireAuth, requirePermission } from "../auth.ts";
 import { notFound, pathParam } from "../errors.ts";
@@ -22,7 +21,7 @@ flightSeatsRouter.get(
   requireAuth,
   requirePermission("flight:read"),
   async (req, res) => {
-    const id = idSchema.parse(pathParam(req, "id"));
+    const id = pathParam(req, "id");
     const seatMap = await loadFlightSeatMap(id);
     if (!seatMap) throw notFound(`Flight ${id}`);
     res.json(seatMap);

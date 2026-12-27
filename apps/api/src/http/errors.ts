@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import { ZodError } from "zod";
 import {
   HTTP_STATUS_FOR_ERROR,
+  idSchema,
   type ApiErrorCode,
   type FieldIssue,
   type MutationPreview,
@@ -59,18 +60,25 @@ export function zodIssues(error: ZodError): FieldIssue[] {
 }
 
 /**
- * Read a path parameter as a string.
+ * Read a record's id from the path.
+ *
+ * Every path parameter in this API is an id, so the check sits here, once,
+ * instead of at thirty call sites. Text that is not a UUID cannot name a
+ * record: that is the caller's mistake, a 400. Passed on, it reached Postgres,
+ * which refuses to read it as a uuid, and the refusal came back as a 500.
  *
  * Express 5 types `req.params[name]` as `string | string[] | undefined`,
- * because a route *could* declare a repeating segment. Ours do not, so this
- * narrows once, here, instead of at thirty call sites.
+ * because a route *could* declare a repeating segment. Ours do not, and the
+ * schema narrows that as well.
  */
 export function pathParam(req: Request, name: string): string {
-  const value = req.params[name];
-  if (typeof value !== "string" || value.length === 0) {
-    throw new ApiProblem("VALIDATION_FAILED", `Missing path parameter "${name}".`);
+  const id = idSchema.safeParse(req.params[name]);
+  if (!id.success) {
+    throw new ApiProblem("VALIDATION_FAILED", `The ${name} in the address is not valid.`, {
+      issues: zodIssues(id.error).map((issue) => ({ ...issue, path: name })),
+    });
   }
-  return value;
+  return id.data;
 }
 
 /** Terminal error handler. Must be registered last. */
@@ -107,6 +115,20 @@ export function errorHandler(
         code: "VALIDATION_FAILED",
         message: "The request body did not match the expected shape.",
         issues: zodIssues(error),
+        ...(requestIdText ? { requestId: requestIdText } : {}),
+      },
+    });
+    return;
+  }
+
+  // Express turns away a request it cannot read before a route sees it -- a
+  // stray "%" in the address, a body that is not JSON -- and marks the error
+  // 400. That is the caller's mistake as well, not a failure here.
+  if (error instanceof Error && "status" in error && error.status === 400) {
+    res.status(400).json({
+      error: {
+        code: "VALIDATION_FAILED",
+        message: error.message,
         ...(requestIdText ? { requestId: requestIdText } : {}),
       },
     });
