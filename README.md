@@ -13,8 +13,9 @@ amenities, the Flight Schedule — the board, the fleet timeline, the flight-con
 recurring schedules with per-occurrence exceptions, and the conflict checks that guard
 every change — Live Operations, the Dashboard, and Crew: profiles, ratings and checks,
 absences, the assignment board, and rostering checked against type rating, overlapping
-duty, availability and the duty limit. Bookings and the rest say which phase builds them
-rather than showing a convincing mock.
+duty, availability and the duty limit. The board, the live map, the flight page and the
+dashboard show how full the flights are, with a seat map on the flight page. Bookings and
+the rest say which phase builds them rather than showing a convincing mock.
 
 ---
 
