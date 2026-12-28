@@ -398,6 +398,30 @@ brief asks for it, and the rules already say where it would be needed.
 
 ---
 
+## Since Phase 5: a wrong id is refused, and the board's filters fit
+
+Two faults that Phase 6's task 4 found and left open.
+
+- **A wrong id in a path is a 400.** On 27 of the 31 routes that take one it was a 500, as at
+  `/api/flights/not-an-id`: the text went on to Postgres, which will not read it as a uuid. The
+  flight page, the crew profile and the schedule drawer asked three times, then showed the failed
+  query. `pathParam` now checks every id it reads from a path, so all 31 routes refuse a wrong one
+  the same way and name the parameter. An address that does not decode, such as
+  `/api/flights/%E0%A4%A`, was a 500 on all 31, and a body that is not JSON was one on every route
+  that takes a body. Both are a 400 now.
+- **The board's filters wrap.** They took one row from a window of 1200 px, but need about 1500 px
+  for it beside the open menu. At 1366 px **Delayed** was cut off and **No aircraft** was out of
+  reach. They now wrap where they run out of room, as the crew room's do, and the two switches stay
+  together: two rows at 1366 px and one at 1600 px. A narrower window stacked them in seven rows;
+  at 1024 px they now take two.
+
+Three new acceptance tests: `path-ids.api.spec.ts` sends every route a wrong id, and sends an
+address and a body that do not parse; `flights.ui.spec.ts` opens the board at three laptop widths.
+`npm run verify` passes with 459 unit tests. The acceptance suite is 166 tests now, and the same five
+are skipped as before.
+
+---
+
 ## Since Phase 5: inventory on every screen
 
 Phase 6's task 4. Every screen that shows a flight now shows how full it is, from the inventory

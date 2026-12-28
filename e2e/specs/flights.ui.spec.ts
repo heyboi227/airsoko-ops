@@ -167,6 +167,29 @@ test.describe("the flight board", () => {
     await expect(page.getByRole("heading", { name: flightNumber })).toBeVisible();
     await expect(page).toHaveURL(/\/flights\/[0-9a-f-]{36}/);
   });
+
+  test("the filters stay inside a laptop's window", async ({ page }) => {
+    await openBoardAs(page, ACCOUNTS.opsController);
+
+    // The bar was one row from a window of 1200 px, too narrow for it beside the
+    // menu: at 1366 px Delayed was cut off and No aircraft was out of reach.
+    for (const width of [1200, 1366, 1440]) {
+      await page.setViewportSize({ width, height: 768 });
+      // The label's text, not the switch's input: MUI makes that input wider
+      // than the switch and clips it.
+      for (const name of ["Delayed", "No aircraft"]) {
+        await expect(
+          page.getByText(name, { exact: true }),
+          `${name} at ${width} px`,
+        ).toBeInViewport({ ratio: 1 });
+      }
+      // Through the locator: this project's types have no `document`.
+      const overflow = await page
+        .locator("html")
+        .evaluate((root) => root.scrollWidth - root.clientWidth);
+      expect(overflow, `sideways scroll at ${width} px`).toBe(0);
+    }
+  });
 });
 
 test.describe("the flight-control page", () => {
@@ -400,7 +423,9 @@ test.describe("Scenario A: aircraft reassignment", () => {
       await page.getByRole("row").nth(index).click();
       await expect(page.getByRole("heading", { name: /^SO\d+$/ })).toBeVisible();
       await page.getByRole("button", { name: "Change aircraft" }).click();
-      await expect(page.getByRole("columnheader", { name: "Checks" })).toBeVisible();
+      // The tally, not the table's header: the header is there while the list
+      // still loads, and the offer comes with the list.
+      await expect(page.getByText(/^\d+ clear · \d+ with warnings/)).toBeVisible();
       if (await offer.isVisible()) break;
       await page.getByRole("button", { name: "Close" }).click();
     }

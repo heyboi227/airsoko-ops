@@ -160,7 +160,7 @@ amenitiesRouter.get(
   requireAuth,
   requirePermission("commercial:read"),
   async (req, res) => {
-    const aircraftId = z.uuid().parse(req.params.aircraftId);
+    const aircraftId = pathParam(req, "aircraftId");
 
     const [airframe] = await db
       .select({ id: aircraft.id, registration: aircraft.registration })
