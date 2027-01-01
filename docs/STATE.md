@@ -1,8 +1,9 @@
 # State
 
-Where the build currently stands. Updated at the end of every phase.
+Where the build currently stands. Updated at the end of every phase, and as work lands in between.
 
-**Phase 5 — complete.** Next: Phase 6 (Bookings and inventory).
+**Phase 6 (Bookings and inventory) — in progress.** Four of its eight tasks are done, and task 5,
+the bookings workspace, is next. Phase 5 and every phase before it are complete.
 
 ---
 
@@ -72,8 +73,8 @@ in the browser, the board, the crew room and a role without crew access. Two
 - `npm run verify` passed: all workspaces type-check, lint and format checks pass, 322 unit
   tests pass (247 at Phase 4), and both production builds succeed with every chunk inside its
   budget.
-- `npm run test:e2e` passed: 139 acceptance tests, with the six remaining
-  future-phase scenarios (B and F) still skipped.
+- `npm run test:e2e` passed: 139 acceptance tests, with the six remaining future-phase
+  scenario tests (two each for Scenarios B, F and G) still skipped.
 - The crew screens were checked in a browser at 1,600px: the crew room, the profile drawer, the
   board and its drawer, the picker and the refusal in the review. The production build was
   loaded too, since the crew screens' weight moved the data layer into a chunk of its own
@@ -100,7 +101,8 @@ The main additions are `packages/domain/src/crew.ts`, `packages/domain/src/rules
 - **Cancelling a flight does not release its crew.** The panel offers the release, with no
   warning about the seat; doing it as part of cancellation is Scenario B, in Phase 7.
 - **Open-seat alerts stay open when the seat is filled.** Nothing resolves alerts before
-  Phase 7, so acceptance runs add open alerts until the next reseed.
+  Phase 7, so acceptance runs add open alerts. A reseed keeps them; `npm run db:reset`
+  starts again from an empty database.
 - **Nobody is rostered from three days out.** Those days are the scheduler's by design.
 - **Withdrawing an absence puts nobody back**, by design (decision 41).
 - **A reseed replaces only the seed's own crew rows.** An absence or assignment made through
@@ -245,9 +247,9 @@ Implementation details and the polling decision are recorded in decision 35.
   longer, and more of the delay reaches the next sector. Over 20 to 29 October in the
   generator, the share of flights arriving 15 or more minutes late went from 12.4% to
   13.9% and the mean arrival delay of late flights from 22 to 29 minutes, while rotation
-  delays rose by 7% and flights left without an aircraft by 14%. The "145 of 820" quoted
-  under Phase 3's known simplifications was counted before the cap and has not been
-  recounted.
+  delays rose by 7% and flights left without an aircraft by 14%. Phase 3's known
+  simplifications used to quote 145 of 820 flights without an aircraft, counted before the
+  cap; the figure there now was counted after it.
 - **A flight could leave by one delay and land by another.** `assignRotations` kept the
   longer of a flight's own delay and the knock-on from its inbound, but always took the
   knock-on's departure time and blamed the rotation. Where the flight's own delay was
@@ -352,16 +354,12 @@ season shortened by an edit survived a reseed; and `z.coerce.boolean()` read the
 
 ### Known simplifications
 
-- **Cancellation is not built.** Scenario B propagates to bookings and crew assignments,
-  neither of which exists yet, so it stays in Phase 7 where the plan has always put it.
-  The status lifecycle models `cancelled` and refuses to reach it after pushback; what is
-  missing is the propagation, and no control offers the action.
-- **Scenario F is raised but cannot fire.** `AIRCRAFT_CAPACITY_BELOW_SOLD` and its
-  per-cabin sibling are written, unit-tested, and read on every assignment —
-  `soldByCabin` is passed to the rule today. It is always empty because nothing can sell
-  a seat. Phase 6 supplies the data, not the rule.
-- **Crew is absent from the flight page** beyond a note saying Phase 5 brings it. The
-  complement rules are in `policy.complement` and unused.
+- **Cancellation is not built.** Scenario B carries it to the flight's bookings and crew,
+  which did not exist when this phase closed, so it stays in Phase 7 where the plan has
+  always put it. Until then it is a status and nothing more. **Advance status** on the
+  flight page offers it until pushback, and since Phase 6 it is refused while anyone is
+  booked on the flight (decision 50), which covers every flight the seed generates. A
+  flight with no bookings can still be cancelled, and keeps its aircraft and crew.
 - **A route can be filed, but not withdrawn.** `POST /api/routes` opens a pair from the
   picker on the flight and schedule forms, both legs of it, and `route:write` now reaches
   operations control as well as network planning — decision 33. Removing, suspending and
@@ -372,22 +370,37 @@ season shortened by an edit survived a reseed; and `z.coerce.boolean()` read the
   Re-routing a flight to another airport touches the rotation, the crew and the
   passengers, which is Phase 7's cross-module work.
 - **No overnight repositioning** (carried from Phase 1). Tails still end the day where
-  their last sector left them, so unassigned flights accumulate across the window — 145
-  of 820 in the current seed. Those are genuine conflicts and feed Phase 7.
+  their last sector left them, so unassigned flights accumulate across the window — 141
+  of 816 when seeded on 2026-12-28. Those are genuine conflicts and feed Phase 7.
+
+Two more simplifications stood here when the phase closed and no longer hold. The flight
+page has had a crew panel since Phase 5, and it works from `policy.complement` (decision 42).
+Scenario F's rule can fire: since Phase 6 it has the seats sold to count, and refuses a
+change of aircraft that would leave more passengers without a seat than now (decisions 50
+and 51).
 
 ---
 
-## Next: Phase 6 — Bookings and inventory
+## In progress: Phase 6 — Bookings and inventory
 
 PNR and passenger administration; cabins and fare products; seat inventory and
-assignments; capacity propagation after an aircraft change. The inventory model and
-kernel are in (decision 50), Scenario F's refusal is claimed, an aircraft change carries
-the seats (decision 51), and the seed now sells seats on every flight it generates (decision
-52; see the **Since Phase 5** sections below). The gate closes when an authorised action can
-move passengers to another cabin or flight and the swap then stands: one `fixme` in
-`pending-scenarios.api.spec.ts`, which task 6 claims. Every screen now shows how full its
-flights are, and the flight page has a read-only seat map (decision 53). Next is task 5, the
-bookings workspace.
+assignments; capacity propagation after an aircraft change. The phase is eight tasks, and
+each one that is done has a **Since Phase 5** section below.
+
+| Task                                                                     | Status                              |
+| ------------------------------------------------------------------------ | ----------------------------------- |
+| 1. Inventory model and kernel                                            | Done, decision 50, migration `0009` |
+| 2. Capacity propagation on an aircraft change, with Scenario F's refusal | Done, decision 51                   |
+| 3. Seeded bookings                                                       | Done, decision 52, migration `0010` |
+| 4. Inventory on every screen, with a read-only seat map                  | Done, decision 53                   |
+| 5. Bookings workspace, with the bookings half of Scenario G              | Next                                |
+| 6. Seat operations and re-accommodation                                  | Open, closes the gate               |
+| 7. Cabins & Fare Products page, and amenities at fare-product scope      | Open, needs only task 1             |
+| 8. Closing the phase: the documents and the full checks                  | Open                                |
+
+The gate is Scenario F, and its refusal is claimed. The gate closes when an authorised action
+can move passengers to another cabin or flight and the swap then stands: one `fixme` in
+`pending-scenarios.api.spec.ts`, which task 6 claims.
 
 ## Open questions
 
@@ -419,6 +432,16 @@ Three new acceptance tests: `path-ids.api.spec.ts` sends every route a wrong id,
 address and a body that do not parse; `flights.ui.spec.ts` opens the board at three laptop widths.
 `npm run verify` passes with 459 unit tests. The acceptance suite is 166 tests now, and the same five
 are skipped as before.
+
+**Still open.** Four small faults met on the way and not fixed:
+
+- `/crew?selected=` with no id after it leaves the whole page blank.
+- `/fleet?selected=` with an id that is not on file opens a drawer that shows placeholders for ever.
+- `PATCH /api/airports/:id` puts back the default of a field it is not sent, where the field has one:
+  renaming Belgrade alone sets its elevation to 0 and takes its hub flag off. The console sends every
+  field, but always sends the station as active, so editing a withdrawn one there returns it to
+  service, and the review does not say so.
+- A body over 1 MB, or in a character set the API does not read, is still a 500.
 
 ---
 
@@ -482,10 +505,11 @@ curve, so the screens that count seats have passengers to count (decision 52).
   here that has moved onto another flight's number and date does not merge the two: the other goes
   as a removal takes it. A removal takes the seed's bookings with it and stops at the console's,
   and a recorded cabin keeps its seats.
-- **A booked flight is not removed.** A series edit or a schedule delete that would remove one is
-  refused with `FLIGHT_HAS_BOOKINGS`, naming the flights, dates and counts. With every seeded
-  flight sold, decision 50's refusals reach all of them: none can be cancelled by a status change,
-  or deleted.
+- **A booked flight is not removed.** A schedule edit or delete that would remove one is refused
+  with `FLIGHT_HAS_BOOKINGS`, naming the flights, dates and counts. A series edit made from a
+  flight page is not refused, but removes nothing either (see below). With every seeded flight
+  sold, decision 50's refusals reach all of them: none can be cancelled by a status change, or
+  deleted.
 - **The flight page counts them.** Its passenger panel says how many seats are sold.
 - **Seed time.** A fresh seed takes 11 to 12 s, against 4.6 s before (5 to 6 s inserting and
   1.5 s building), and a reseed 13 to 14 s, 1.6 to 1.8 s of it clearing. Migration 0010 adds the
@@ -506,16 +530,32 @@ so the seed places its oversold cabin by hand; both belong to a later task. When
 recorded (task 5), the seed will have to carry their seats where a run on another day gives a
 flight another tail, as the replay does for a recorded flight. A flight or series edit that makes a
 booked flight positioning, cargo or ferry is not refused yet, and leaves its bookings on a flight
-that takes none.
+that takes none. One that moves a booked flight's times does not mention its passengers:
+`BOOKING_AFFECTED_BY_CHANGE` is reserved for that, and nothing raises it.
 
-This task also found two older problems that it did not fix. The seeded patterns' season,
-2026-03-29 to 2026-10-24, is stale against flights generated around today, so any series edit of a
-seeded pattern that reaches its flights, even a retime, would remove every upcoming one. That is
-now refused, because every one is booked, with "N flights with bookings would be removed": true,
-but it reads oddly for a retime until the season rolls with the reference date. And a recorded
-twin of a seeded flight makes the second `db:seed` fail on `flight_instances_number_date_key`,
-because `seedNetwork` upserts flights on id only; a fix must cover the crew roster too. No
-committed recorded entry has such a twin today.
+This task also found two older problems that it did not fix. The first is the seeded patterns'
+season, 2026-03-29 to 2026-10-24, which is stale against flights generated around today. To a
+series edit of a seeded pattern every upcoming flight it reaches is out of season and so one to
+remove, even when only the times change. What happens then depends on the page:
+
+- **Schedules, Edit series.** Refused, because every one is booked, with "N flights with bookings
+  would be removed": true, but it reads oddly for a retime. Moving **Valid to** past the flights in
+  the same edit lets it through. With **Apply to the dated flights still to operate** switched off,
+  the edit reaches no flight and changes the pattern alone.
+- **A flight page, Reschedule**, with "This and future occurrences" or "The entire series". Not
+  refused, and no flight changes. This path does not count bookings and never carries out a
+  removal: the review says that the flights are removed, the save succeeds, and they all keep their
+  old times. Only the pattern changes. "The entire series" gives it the new times. "This and future
+  occurrences" moves its last day to the day before the flight, and files a new pattern that starts
+  on the flight's date and ends on 2026-10-24, before it starts. A reseed leaves that new pattern in
+  place.
+
+Rolling the season with the reference date would put both pages right for the seeded patterns. The
+flight page would still have to refuse or carry out the removals its review announces.
+
+The second problem is that a recorded twin of a seeded flight makes the second `db:seed` fail on
+`flight_instances_number_date_key`, because `seedNetwork` upserts flights on id only; a fix must
+cover the crew roster too. No committed recorded entry has such a twin today.
 
 ---
 
@@ -553,7 +593,9 @@ resolution, and Scenario G's two stubs.
 
 **Still open.** Re-seating a passenger is task 6's, with the seat map's other operations.
 Coupons and blocks are not recorded as seed data. Since task 3, the replay carries the seats
-through a recorded aircraft change itself (decision 52).
+through a recorded aircraft change itself (decision 52). An aircraft change made in the console
+runs several reads at once on its transaction's one connection, as a crew assignment does. `pg` 8
+queues them and warns that 9.0 will not, so they have to run in turn before that upgrade.
 
 ---
 
@@ -594,6 +636,36 @@ F is task 6's as well.
 
 ---
 
+## Since Phase 5: the inventory model and kernel
+
+Phase 6's task 1. It settles what a sold seat is and where each booking fact is kept, and gives the
+capacity rule real numbers (decision 50). Nothing was booked yet, so no screen changed.
+
+- **Seats are counted from coupons.** A coupon is one passenger on one segment: held, confirmed,
+  checked in, on standby or cancelled. Migration `0009` makes it out of the old
+  `seat_assignments`. Check-in is kept on the coupon and disruption on the segment, each in that one
+  place, and a booking's status is worked out from them instead of stored. Passengers gain a ticket
+  number, and `flight_seat_blocks` holds the seats blocked by hand on one flight.
+- **One kernel counts them.** `packages/domain/src/inventory.ts` gives each cabin's sold, available,
+  blocked, checked-in and standby seats and its load factor, with the seat map and the remap that an
+  aircraft change uses. The flight page and the aircraft rule, on both legs, read it through the
+  loaders in `apps/api/src/bookings/state.ts`, where flight delete and the status change also count
+  their bookings. So Scenario F's rule, which had run on every assignment since Phase 3 with nothing
+  to count, can fire.
+- **A flight with no aircraft can still have seats to sell.** It counts those of its pattern's
+  planned type: in each cabin, the fewest that any active airframe of that type has. The figure is
+  marked provisional. An ad-hoc flight has no planned type, so without an aircraft it has none.
+- **A booked flight is neither deleted nor cancelled by a status change.** Both are refused with
+  `FLIGHT_HAS_BOOKINGS`, because neither would tell the bookings anything. Cancelling one is
+  Scenario B, in Phase 7.
+- **Fare products.** Seven are seeded as reference data: Business Saver and Flex, Premium Economy
+  Standard and Flex, and Economy Light, Standard and Flex.
+
+`npm run verify` passed with 371 unit tests, 49 of them new, and the acceptance run was unchanged:
+140 passed, with the six tests of Scenarios B, F and G skipped.
+
+---
+
 ## Since Phase 5: the web app is built for production
 
 Every web build since 1 September was a development build. The repository's one `.env` is read
@@ -612,7 +684,7 @@ Built for production, a first visit downloads 1,044 kB instead of 1,505 kB, and 
 instead of 412 kB; decision 38 has the sizes by chunk. Every page of the production build was
 opened in a browser without an error, and the 44 browser tests pass against it as they do against
 the dev server. `npm run verify` passes, and the acceptance run is unchanged: 140 tests pass, with
-Scenarios B and F still skipped.
+the six tests of Scenarios B, F and G still skipped.
 
 ---
 
@@ -741,7 +813,7 @@ doing", and one of "what is this flight" beside it in `loadFlights`.
 | Airport reference import from OurAirports, ISO-gated | Done, 1,396 stations                   |
 | Full operational schema, 29 tables by domain         | Done, migration `0002`                 |
 | Fleet: 24 aircraft, 5 types, 47 cabins, 3,559 seats  | Done                                   |
-| Network: 72 routes, 106 recurring schedules          | Done                                   |
+| Network: 76 routes, 106 recurring schedules          | Done                                   |
 | Flights: 820 across a 9-day window, with rotations   | Done                                   |
 | Dashboard on real queries                            | Done                                   |
 | Station autofill from the reference                  | Done                                   |
